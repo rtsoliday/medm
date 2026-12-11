@@ -9,7 +9,7 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
-#include <QFile>
+#include <QSaveFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -489,7 +489,7 @@ private:
       fileName += QStringLiteral(".csv");
     }
 
-    QFile file(fileName);
+    QSaveFile file(fileName);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
       QMessageBox::warning(this, QStringLiteral("Save Failed"),
           QStringLiteral("Failed to open file for writing:\n%1")
@@ -498,6 +498,12 @@ private:
     }
     QTextStream stream(&file);
     stream << model_->rowsAsText(0, rows - 1, true, true);
+    stream.flush();
+    if (stream.status() != QTextStream::Ok || !file.commit()) {
+      QMessageBox::warning(this, QStringLiteral("Save Failed"),
+          QStringLiteral("Failed to write %1: %2")
+              .arg(fileName, file.errorString()));
+    }
   }
 
   QVector<PvInfoArrayData> arrays_;

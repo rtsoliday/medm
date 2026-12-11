@@ -1,5 +1,7 @@
 #include <QtTest/QtTest>
 
+#include <optional>
+
 #include <QPaintEvent>
 #include <QPointer>
 #include <QRegion>
@@ -30,6 +32,7 @@ private slots:
   void initTestCase();
   void mergesRegionsAndDeduplicatesWidgets();
   void ignoresDestroyedQueuedWidget();
+  void replacementAtSameAddressGetsUpdate();
   void circularCacheWraparoundOrder();
 };
 
@@ -74,6 +77,25 @@ void TestUpdateCoordinator::ignoresDestroyedQueuedWidget()
   UpdateCoordinator::instance().requestUpdate(
       &survivor, QRegion(QRect(1, 1, 5, 5)));
   QTRY_COMPARE_WITH_TIMEOUT(survivor.paintCount, 1, 400);
+}
+
+void TestUpdateCoordinator::replacementAtSameAddressGetsUpdate()
+{
+  /* Reuse the address deterministically before the queued update runs. */
+  std::optional<PaintProbe> slot(std::in_place);
+  slot->show();
+  QCoreApplication::processEvents();
+  UpdateCoordinator::instance().requestUpdate(&*slot);
+  slot.emplace();
+  slot->resize(80, 60);
+  slot->show();
+  QCoreApplication::processEvents();
+  slot->paintCount = 0;
+  slot->paintedRegion = QRegion();
+  const QRegion dirty(QRect(2, 3, 10, 11));
+  UpdateCoordinator::instance().requestUpdate(&*slot, dirty);
+  QTRY_COMPARE_WITH_TIMEOUT(slot->paintCount, 1, 400);
+  QVERIFY(slot->paintedRegion.intersects(dirty));
 }
 
 void TestUpdateCoordinator::circularCacheWraparoundOrder()

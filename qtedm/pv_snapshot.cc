@@ -73,6 +73,13 @@ bool numericValueFitsExactType(double value, const QString &exactType)
   double low = 0.0;
   double high = 0.0;
   bool integral = true;
+  if (type == QStringLiteral("DBF_FLOAT")
+      || type == QStringLiteral("PVA_FLOAT")) {
+    return std::abs(value) <= std::numeric_limits<float>::max();
+  }
+  if (type == QStringLiteral("PVA_BOOLEAN")) {
+    return value == 0.0 || value == 1.0;
+  }
   if (type == QStringLiteral("DBF_CHAR")
       || type == QStringLiteral("PVA_UBYTE")) {
     low = 0.0;
@@ -110,6 +117,20 @@ bool numericValueFitsExactType(double value, const QString &exactType)
       || (std::trunc(value) == value && value >= low && value <= high);
 }
 
+bool recordEntry(const PvSnapshotEntry &entry, QSet<QString> &seen,
+    QString &error)
+{
+  const QString key = entry.provider.trimmed().toLower() + QLatin1Char('|')
+      + entry.pvName.trimmed();
+  if (seen.contains(key)) {
+    error = QStringLiteral("Snapshot contains duplicate PV %1.")
+        .arg(entry.pvName);
+    return false;
+  }
+  seen.insert(key);
+  return true;
+}
+
 bool validateMetadata(const PvSnapshotEntry &entry, QString &error)
 {
   const QString provider = entry.provider.trimmed().toLower();
@@ -120,6 +141,11 @@ bool validateMetadata(const PvSnapshotEntry &entry, QString &error)
       || entry.exactType.trimmed().isEmpty()) {
     error = QStringLiteral("Snapshot entry is missing required provider, PV, "
                            "or exact-type data.");
+    return false;
+  }
+  if (entry.hasLimits && (!std::isfinite(entry.lowerLimit)
+          || !std::isfinite(entry.upperLimit))) {
+    error = QStringLiteral("PV %1 has non-numeric limits.").arg(entry.pvName);
     return false;
   }
   return true;
@@ -371,10 +397,12 @@ bool PvSnapshot::save(const QString &filePath,
   }
 
   QJsonArray entries;
+  QSet<QString> seen;
   for (const PvSnapshotEntry &entry : document.entries) {
     QString validationError;
     if (!validateMetadata(entry, validationError)
-        || !validateValue(entry, validationError)) {
+        || !validateValue(entry, validationError)
+        || !recordEntry(entry, seen, validationError)) {
       if (error) {
         *error = validationError;
       }
@@ -426,9 +454,19 @@ PvSnapshotLoadResult PvSnapshot::load(const QString &filePath)
         .arg(kMaximumFileBytes);
     return result;
   }
+  const QByteArray contents = file.read(kMaximumFileBytes + 1);
+  if (file.error() != QFile::NoError) {
+    result.error = QStringLiteral("Unable to read snapshot: %1")
+        .arg(file.errorString());
+    return result;
+  }
+  if (contents.size() > kMaximumFileBytes) {
+    result.error = QStringLiteral("Snapshot exceeds the %1 byte limit.")
+        .arg(kMaximumFileBytes);
+    return result;
+  }
   QJsonParseError parseError;
-  const QJsonDocument json = QJsonDocument::fromJson(file.readAll(),
-      &parseError);
+  const QJsonDocument json = QJsonDocument::fromJson(contents, &parseError);
   if (parseError.error != QJsonParseError::NoError || !json.isObject()) {
     result.error = QStringLiteral("Malformed snapshot JSON: %1")
         .arg(parseError.errorString());
@@ -466,17 +504,10 @@ PvSnapshotLoadResult PvSnapshot::load(const QString &filePath)
       return result;
     }
     PvSnapshotEntry entry;
-    if (!entryFromJson(value.toObject(), entry, result.error)) {
+    if (!entryFromJson(value.toObject(), entry, result.error)
+        || !recordEntry(entry, seen, result.error)) {
       return result;
     }
-    const QString key = entry.provider.toLower() + QLatin1Char('|')
-        + entry.pvName;
-    if (seen.contains(key)) {
-      result.error = QStringLiteral("Snapshot contains duplicate PV %1.")
-          .arg(entry.pvName);
-      return result;
-    }
-    seen.insert(key);
     result.document.entries.append(entry);
   }
   return result;
@@ -498,6 +529,12 @@ PvSnapshotRestoreCheck PvSnapshot::canRestore(
   if (!current.writeAccess) {
     return {false, QStringLiteral("PV is not writable.")};
   }
+  if (current.value.isNull() || current.value.isUndefined()) {
+    return {false, QStringLiteral("Current PV value is unavailable.")};
+  }
+  if (saved.pvName != current.pvName) {
+    return {false, QStringLiteral("PV name changed.")};
+  }
   if (saved.provider.compare(current.provider, Qt::CaseInsensitive) != 0
       || saved.fieldType != current.fieldType
       || saved.exactType != current.exactType
@@ -508,20 +545,18 @@ PvSnapshotRestoreCheck PvSnapshot::canRestore(
       && saved.enumStrings != current.enumStrings) {
     return {false, QStringLiteral("Enum choices changed.")};
   }
-  if (saved.kind == PvSnapshotValueKind::kNumericArray
-      || saved.kind == PvSnapshotValueKind::kStringArray) {
-    if (saved.kind == PvSnapshotValueKind::kStringArray) {
-      return {false,
-          QStringLiteral("String-array restores are not supported.")};
-    }
-    if (saved.value.toArray().size() > kMaximumArrayElements) {
-      return {false, QStringLiteral("Saved array exceeds the restore limit.")};
-    }
+  if (saved.kind == PvSnapshotValueKind::kStringArray) {
+    return {false, QStringLiteral("String-array restores are not supported.")};
   }
-  if (saved.kind == PvSnapshotValueKind::kCharArray
-      && QByteArray::fromBase64(saved.value.toString().toLatin1()).size()
-          > kMaximumArrayElements) {
-    return {false, QStringLiteral("Saved character array exceeds the restore limit.")};
+  QString error;
+  if (!validateMetadata(saved, error) || !validateMetadata(current, error)
+      || !validateValue(saved, error)) {
+    return {false, error};
+  }
+  if (saved.kind == PvSnapshotValueKind::kEnum
+      && !current.enumStrings.isEmpty()
+      && saved.value.toInt() >= current.enumStrings.size()) {
+    return {false, QStringLiteral("Saved enum index has no matching choice.")};
   }
   PvSnapshotEntry rangeCheck = saved;
   rangeCheck.hasLimits = current.hasLimits;

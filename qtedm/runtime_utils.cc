@@ -20,10 +20,11 @@ QString sanitizeSddsColumnNamePart(const QString &name)
   const QString trimmed = name.trimmed();
   sanitized.reserve(trimmed.size());
   for (QChar ch : trimmed) {
-    sanitized.append(isSddsColumnNameCharacter(ch) ? ch : QLatin1Char('_'));
-  }
-  while (sanitized.startsWith(QLatin1Char('_'))) {
-    sanitized.remove(0, 1);
+    const QChar mapped = isSddsColumnNameCharacter(ch) ? ch : QLatin1Char('_');
+    if (sanitized.isEmpty() && mapped == QLatin1Char('_')) {
+      continue;
+    }
+    sanitized.append(mapped);
   }
   return sanitized;
 }
@@ -69,6 +70,10 @@ QString sanitizeSddsColumnName(const QString &name, const QString &fallback)
   }
   if (sanitized.isEmpty()) {
     sanitized = QStringLiteral("Column");
+  }
+  /* SDDS allows digits within a column name but not at its start. */
+  if (sanitized.at(0).isDigit()) {
+    sanitized.prepend(QStringLiteral("PV_"));
   }
   return sanitized;
 }

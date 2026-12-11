@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QPainter>
+#include <QSaveFile>
 #include <QSvgGenerator>
 #include <QWidget>
 
@@ -53,9 +54,15 @@ bool renderWidgetImageToPath(QWidget *widget, const QString &filePath,
     return false;
   }
 
+  QSaveFile output(normalized);
+  if (!output.open(QIODevice::WriteOnly)) {
+    setError(errorMessage, QStringLiteral("Failed to open %1: %2")
+        .arg(normalized, output.errorString()));
+    return false;
+  }
   if (suffix == QLatin1String("svg")) {
     QSvgGenerator generator;
-    generator.setFileName(normalized);
+    generator.setOutputDevice(&output);
     generator.setSize(widget->size());
     generator.setViewBox(QRect(QPoint(0, 0), widget->size()));
     generator.setTitle(title);
@@ -69,7 +76,11 @@ bool renderWidgetImageToPath(QWidget *widget, const QString &filePath,
       return false;
     }
     widget->render(&painter, QPoint(), QRegion(), QWidget::DrawChildren);
-    painter.end();
+    if (!painter.end() || !output.commit()) {
+      setError(errorMessage, QStringLiteral("Failed to write SVG to %1.")
+          .arg(normalized));
+      return false;
+    }
     return true;
   }
 
@@ -91,7 +102,7 @@ bool renderWidgetImageToPath(QWidget *widget, const QString &filePath,
   } else if (suffix == QLatin1String("bmp")) {
     format = "BMP";
   }
-  if (!image.save(normalized, format)) {
+  if (!image.save(&output, format) || !output.commit()) {
     setError(errorMessage,
         QStringLiteral("Failed to write rendered image to %1.")
             .arg(normalized));

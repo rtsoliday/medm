@@ -501,7 +501,7 @@ void PvaChannelManager::copySnapshotValue(const SharedChannelData &data,
 void PvaChannelManager::notifySubscribers(PvaChannel *channel,
     ChannelDeliveryMode deliveryMode, bool force)
 {
-  if (!channel || !channel->cachedData.hasValue) {
+  if (!channel || !channel->connected || !channel->cachedData.hasValue) {
     return;
   }
 

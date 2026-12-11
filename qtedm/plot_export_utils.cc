@@ -4,7 +4,7 @@
 #include <cmath>
 
 #include <QBuffer>
-#include <QFile>
+#include <QSaveFile>
 #include <QSet>
 #include <QTextStream>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -14,6 +14,16 @@
 #include "cartesian_plot_element.h"
 #include "runtime_utils.h"
 
+QString uniquePlotColumnName(const QString &base, QSet<QString> &used)
+{
+  QString name = base;
+  for (int suffix = 2; used.contains(name); ++suffix) {
+    name = base + QLatin1Char('_') + QString::number(suffix);
+  }
+  used.insert(name);
+  return name;
+}
+
 namespace {
 
 struct TraceColumnInfo
@@ -21,15 +31,13 @@ struct TraceColumnInfo
   int traceIndex = 0;
   QString xColumn;
   QString yColumn;
-  bool includeX = true;
-  bool includeY = true;
 };
 
 QVector<TraceColumnInfo> collectTraceColumns(
     const CartesianPlotElement &plot, int *maximumPointCount)
 {
   QVector<TraceColumnInfo> columns;
-  QSet<QString> usedNames;
+  QSet<QString> usedNames{QStringLiteral("Index")};
   int maximum = 0;
   for (int index = 0; index < plot.traceCount(); ++index) {
     if (!plot.traceHasData(index)) {
@@ -56,20 +64,10 @@ QVector<TraceColumnInfo> collectTraceColumns(
       info.xColumn += QStringLiteral("_X");
       info.yColumn += QStringLiteral("_Y");
     }
-    if (usedNames.contains(info.xColumn)) {
-      info.includeX = false;
-    } else {
-      usedNames.insert(info.xColumn);
-    }
-    if (usedNames.contains(info.yColumn)) {
-      info.includeY = false;
-    } else {
-      usedNames.insert(info.yColumn);
-    }
-    if (info.includeX || info.includeY) {
-      columns.append(info);
-      maximum = std::max(maximum, plot.dataPointCount(index));
-    }
+    info.xColumn = uniquePlotColumnName(info.xColumn, usedNames);
+    info.yColumn = uniquePlotColumnName(info.yColumn, usedNames);
+    columns.append(info);
+    maximum = std::max(maximum, plot.dataPointCount(index));
   }
   if (maximumPointCount) {
     *maximumPointCount = maximum;
@@ -124,14 +122,8 @@ QByteArray serializeCartesianPlotData(const CartesianPlotElement &plot,
   if (csv) {
     stream << QStringLiteral("Index");
     for (const TraceColumnInfo &info : columns) {
-      if (info.includeX) {
-        stream << QStringLiteral(",\"") << info.xColumn
-               << QStringLiteral("\"");
-      }
-      if (info.includeY) {
-        stream << QStringLiteral(",\"") << info.yColumn
-               << QStringLiteral("\"");
-      }
+      stream << QStringLiteral(",\"") << info.xColumn
+             << QStringLiteral("\",\"") << info.yColumn << QLatin1Char('"');
     }
     stream << QLatin1Char('\n');
   } else {
@@ -143,16 +135,12 @@ QByteArray serializeCartesianPlotData(const CartesianPlotElement &plot,
         "&column name=Index, type=long, description=\"Data point index\" "
         "&end\n");
     for (const TraceColumnInfo &info : columns) {
-      if (info.includeX) {
-        stream << QStringLiteral(
-            "&column name=%1, type=double, description=\"X values for "
-            "trace %2\" &end\n").arg(info.xColumn).arg(info.traceIndex);
-      }
-      if (info.includeY) {
-        stream << QStringLiteral(
-            "&column name=%1, type=double, description=\"Y values for "
-            "trace %2\" &end\n").arg(info.yColumn).arg(info.traceIndex);
-      }
+      stream << QStringLiteral(
+          "&column name=%1, type=double, description=\"X values for "
+          "trace %2\" &end\n").arg(info.xColumn).arg(info.traceIndex);
+      stream << QStringLiteral(
+          "&column name=%1, type=double, description=\"Y values for "
+          "trace %2\" &end\n").arg(info.yColumn).arg(info.traceIndex);
     }
     stream << QStringLiteral("&data mode=ascii &end\n");
     stream << maximumPointCount << QLatin1Char('\n');
@@ -165,18 +153,10 @@ QByteArray serializeCartesianPlotData(const CartesianPlotElement &plot,
           pointIndex < plot.dataPointCount(info.traceIndex);
       const QPointF point = hasPoint
           ? plot.dataPoint(info.traceIndex, pointIndex) : QPointF();
-      if (info.includeX) {
+      for (double value : {point.x(), point.y()}) {
         stream << (csv ? QLatin1Char(',') : QLatin1Char(' '));
         if (hasPoint) {
-          writeNumber(stream, point.x(), csv);
-        } else if (!csv) {
-          stream << QStringLiteral("nan");
-        }
-      }
-      if (info.includeY) {
-        stream << (csv ? QLatin1Char(',') : QLatin1Char(' '));
-        if (hasPoint) {
-          writeNumber(stream, point.y(), csv);
+          writeNumber(stream, value, csv);
         } else if (!csv) {
           stream << QStringLiteral("nan");
         }
@@ -206,15 +186,15 @@ bool writeCartesianPlotData(const CartesianPlotElement &plot,
     }
     return false;
   }
-  QFile file(path);
-  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly)) {
     if (errorMessage) {
       *errorMessage = QStringLiteral("Failed to open %1: %2")
           .arg(path, file.errorString());
     }
     return false;
   }
-  if (file.write(data) != data.size()) {
+  if (file.write(data) != data.size() || !file.commit()) {
     if (errorMessage) {
       *errorMessage = QStringLiteral("Failed to write %1: %2")
           .arg(path, file.errorString());

@@ -116,6 +116,8 @@ private slots:
   void restoreDialogIsIndependentTopLevelWindow();
   void snapshotRoundTripPreservesTypedValues();
   void snapshotRejectsFutureSchemaAndUnsafeValues();
+  void snapshotRejectsUnreloadableEntries();
+  void restoreRejectsUnavailableOrInvalidValues();
   void restoreChecksPolicyTypeAccessAndLimits();
 };
 
@@ -768,6 +770,70 @@ void TestArchivesSnapshots::snapshotRejectsFutureSchemaAndUnsafeValues()
   QVERIFY(!PvSnapshot::save(
       directory.filePath(QStringLiteral("fractional-long.json")),
       fractionalInteger, &error));
+}
+
+void TestArchivesSnapshots::snapshotRejectsUnreloadableEntries()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const QString path = directory.filePath(QStringLiteral("values.json"));
+  PvSnapshotDocument document;
+  document.createdAt = QDateTime::currentDateTimeUtc();
+  PvSnapshotEntry entry;
+  entry.provider = QStringLiteral("ca");
+  entry.pvName = QStringLiteral("TEST:ONE");
+  entry.fieldType = DBF_DOUBLE;
+  entry.exactType = QStringLiteral("DBF_DOUBLE");
+  entry.value = 1.0;
+  entry.connected = true;
+  document.entries.append(entry);
+  QString error;
+  QVERIFY2(PvSnapshot::save(path, document, &error), qPrintable(error));
+
+  entry.pvName = QStringLiteral(" TEST:ONE ");
+  entry.provider = QStringLiteral("CA");
+  document.entries.append(entry);
+  QVERIFY(!PvSnapshot::save(path, document, &error));
+  QVERIFY(error.contains(QStringLiteral("duplicate")));
+  document.entries.removeLast();
+  document.entries[0].hasLimits = true;
+  document.entries[0].upperLimit = std::numeric_limits<double>::infinity();
+  QVERIFY(!PvSnapshot::save(path, document, &error));
+  const auto loaded = PvSnapshot::load(path);
+  QVERIFY2(loaded.ok(), qPrintable(loaded.error));
+  QCOMPARE(loaded.document.entries.size(), 1);
+  QVERIFY(!loaded.document.entries.first().hasLimits);
+}
+
+void TestArchivesSnapshots::restoreRejectsUnavailableOrInvalidValues()
+{
+  PvSnapshotEntry saved;
+  saved.provider = QStringLiteral("ca");
+  saved.pvName = QStringLiteral("TEST:ONE");
+  saved.fieldType = DBF_FLOAT;
+  saved.exactType = QStringLiteral("DBF_FLOAT");
+  saved.connected = true;
+  saved.writeAccess = true;
+  saved.value = 1.0;
+  PvSnapshotEntry current = saved;
+  current.value = QJsonValue(QJsonValue::Null);
+  QVERIFY(!PvSnapshot::canRestore(saved, current, false).allowed);
+  current = saved;
+  current.pvName = QStringLiteral("TEST:TWO");
+  QVERIFY(!PvSnapshot::canRestore(saved, current, false).allowed);
+  current = saved;
+  saved.value = 1e100;
+  QVERIFY(!PvSnapshot::canRestore(saved, current, false).allowed);
+
+  saved.kind = PvSnapshotValueKind::kEnum;
+  saved.fieldType = DBF_ENUM;
+  saved.exactType = QStringLiteral("DBF_ENUM");
+  saved.enumStrings = QStringList{QStringLiteral("Off"), QStringLiteral("On")};
+  saved.value = 1;
+  current = saved;
+  QVERIFY(PvSnapshot::canRestore(saved, current, false).allowed);
+  saved.value = 2;
+  QVERIFY(!PvSnapshot::canRestore(saved, current, false).allowed);
 }
 
 void TestArchivesSnapshots::restoreChecksPolicyTypeAccessAndLimits()

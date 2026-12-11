@@ -9,6 +9,7 @@
 #include <QDebug>
 #include <QTimer>
 
+#include "ca_field_utils.h"
 #include "channel_access_context.h"
 #include "startup_timing.h"
 #include "statistics_tracker.h"
@@ -1029,11 +1030,11 @@ void SharedChannelManager::handleConnection(SharedChannel *channel, bool connect
      * restoring the same rights must still notify control subscribers. */
     channel->canRead = false;
     channel->canWrite = false;
-    channel->cachedData.canRead = false;
-    channel->cachedData.canWrite = false;
-    /* Clear cached value state on disconnect */
-    channel->cachedData.hasValue = false;
-    channel->cachedData.hasControlInfo = false;
+    /* The replacement IOC may publish different types, units and choices.
+     * Discard the entire sample, including any retained waveform. */
+    channel->cachedData = SharedChannelData{};
+    channel->realtimeDelivery = DeliveryState{};
+    channel->passiveDelivery = DeliveryState{};
     /* A reconnect starts a new value epoch. The first fresh sample must be
      * delivered even when it equals the last value from the old circuit. */
     channel->lastNotifiedSeverity = -1;
@@ -1057,7 +1058,7 @@ void SharedChannelManager::handleConnection(SharedChannel *channel, bool connect
 void SharedChannelManager::handleValue(SharedChannel *channel,
     const event_handler_args &args)
 {
-    if (!channel || !args.dbr || args.status != ECA_NORMAL) {
+  if (!channel || !args.dbr || args.status != ECA_NORMAL) {
     return;
   }
 
@@ -1115,12 +1116,16 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
 
   SharedChannelData &data = channel->cachedData;
 
+  const short previousStatus = data.status;
+  const bool wasArray = data.isArray || data.isCharArray;
+
   /* Reset value type flags */
   data.isNumeric = false;
   data.isString = false;
   data.isEnum = false;
   data.isCharArray = false;
   data.isArray = false;
+  data.stringValue.clear();
   data.stringArrayValue.clear();
   data.arrayValues.clear();
   data.charArrayValue.clear();
@@ -1270,16 +1275,15 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
     data.status = val->status;
     data.timestamp = val->stamp;
     data.hasTimestamp = true;
-    data.stringValue = QString::fromLatin1(val->value);
+    data.stringValue = CaFieldUtils::text(val->value);
     data.isString = true;
     if (args.count > 1) {
       data.isArray = true;
       data.stringArrayValue.clear();
       data.stringArrayValue.reserve(static_cast<int>(args.count));
-      const char *base = reinterpret_cast<const char *>(&val->value);
+      const dbr_string_t *strings = &val->value;
       for (long i = 0; i < args.count; ++i) {
-        data.stringArrayValue.append(QString::fromLatin1(
-            base + i * MAX_STRING_SIZE));
+        data.stringArrayValue.append(CaFieldUtils::text(strings[i]));
       }
     }
     break;
@@ -1292,35 +1296,17 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
 
   /* Check if value or alarm state actually changed.
    * Skip notification if nothing changed to reduce CPU load. */
-  bool valueChanged = false;
-  if (channel->lastNotifiedSeverity < 0) {
-    /* First value - always notify */
-    valueChanged = true;
-  } else if (data.severity != channel->lastNotifiedSeverity) {
-    /* Alarm state changed */
-    valueChanged = true;
-  } else if (data.isNumeric && data.numericValue != channel->lastNotifiedValue) {
-    /* Numeric value changed */
-    valueChanged = true;
-  } else if (data.isString && data.stringValue != channel->lastNotifiedString) {
-    /* String value changed */
-    valueChanged = true;
-  } else if (data.isEnum && data.enumValue != channel->lastNotifiedEnum) {
-    /* Enum value changed */
-    valueChanged = true;
-  } else if (data.isArray || data.isCharArray
-      || !data.stringArrayValue.isEmpty()) {
-    /* Array payloads may change while their first scalar value is stable. */
-    valueChanged = true;
-  }
-
-  if (!valueChanged) {
-    /* No change - skip notification but still update cached data timestamp */
+  const bool forceImmediate = channel->lastNotifiedSeverity < 0
+      || data.severity != channel->lastNotifiedSeverity
+      || data.status != previousStatus;
+  /* A waveform can shrink to one element without changing its first value. */
+  const bool valueChanged = wasArray || data.isArray || data.isCharArray
+      || (data.isNumeric && data.numericValue != channel->lastNotifiedValue)
+      || (data.isString && data.stringValue != channel->lastNotifiedString)
+      || (data.isEnum && data.enumValue != channel->lastNotifiedEnum);
+  if (!forceImmediate && !valueChanged) {
     return;
   }
-
-  const bool forceImmediate = channel->lastNotifiedSeverity < 0
-      || data.severity != channel->lastNotifiedSeverity;
 
   /* Update comparison state as soon as the newest value is retained. Pending
    * deliveries do not need to rescan or compare the payload. */
@@ -1399,25 +1385,24 @@ void SharedChannelManager::handleControlInfo(SharedChannel *channel,
     data.displayHigh = info->upper_disp_limit;
     data.precision = info->precision;
     data.hasPrecision = (info->precision >= 0);
-    data.units = QString::fromLatin1(info->units);
+    data.units = CaFieldUtils::text(info->units);
     data.hasUnits = !data.units.trimmed().isEmpty();
     data.hasControlInfo = true;
     break;
   }
   case DBR_CTRL_ENUM: {
     const auto *info = static_cast<const dbr_ctrl_enum *>(args.dbr);
-    data.enumStrings.clear();
-    for (int i = 0; i < info->no_str; ++i) {
-      data.enumStrings.append(QString::fromLatin1(info->strs[i]));
-    }
+    data.enumStrings = CaFieldUtils::enumLabels(*info);
     /* MEDM's limits for an enum span its states. */
     data.displayLow = 0.0;
-    data.displayHigh = static_cast<double>(info->no_str) - 1.0;
+    data.displayHigh = static_cast<double>(data.enumStrings.size()) - 1.0;
     data.hasControlInfo = true;
     /* Update string value if we have an enum value */
-    if (data.isEnum && data.enumValue < data.enumStrings.size()) {
-      data.stringValue = data.enumStrings.at(data.enumValue);
-      data.isString = true;
+    if (data.isEnum) {
+      data.isString = data.enumValue < data.enumStrings.size();
+      data.stringValue = data.isString
+          ? data.enumStrings.at(data.enumValue) : QString();
+      channel->lastNotifiedString = data.stringValue;
     }
     break;
   }
@@ -1425,8 +1410,10 @@ void SharedChannelManager::handleControlInfo(SharedChannel *channel,
     break;
   }
 
-  /* Re-notify subscribers so they get the control info */
+  /* This delivers the latest sample too, superseding any queued delivery. */
   if (data.hasValue) {
+    channel->realtimeDelivery.notifyPending = false;
+    channel->passiveDelivery.notifyPending = false;
     ++channel->dispatchDepth;
     dispatchValueCallbacks(channel, ChannelDeliveryMode::kRealtime);
     dispatchValueCallbacks(channel, ChannelDeliveryMode::kPassive);

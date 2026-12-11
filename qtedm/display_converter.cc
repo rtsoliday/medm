@@ -26,6 +26,7 @@ constexpr int kReportSchemaVersion = 1;
 constexpr int kDefaultDisplayWidth = 800;
 constexpr int kDefaultDisplayHeight = 600;
 constexpr qint64 kMaximumUiBytes = 64LL * 1024LL * 1024LL;
+constexpr int kMaximumUiNestingDepth = 256;
 
 struct UiObject
 {
@@ -45,6 +46,7 @@ struct ConversionContext
   QStringList generatedPaths;
   QSet<QString> usedChildNames;
   QSet<QString> reservedPaths;
+  QString error;
   bool warnings = false;
   int sourceObjectCount = 0;
   int targetObjectCount = 0;
@@ -74,6 +76,26 @@ QString slug(const QString &value, const QString &fallback)
     result.chop(1);
   }
   return result.isEmpty() ? fallback : result;
+}
+
+/* QSaveFile follows symlinks. Compare their destinations, including
+ * files yet to be created in an existing linked directory. */
+QString artifactKey(const QString &path)
+{
+  QFileInfo info(path);
+  if (info.isSymLink()) {
+    info.setFile(info.symLinkTarget());
+  }
+  QString key = info.canonicalFilePath();
+  if (key.isEmpty()) {
+    const QString parent = info.absoluteDir().canonicalPath();
+    key = parent.isEmpty() ? info.absoluteFilePath()
+                           : QDir(parent).filePath(info.fileName());
+  }
+#ifdef Q_OS_WIN
+  key = key.toCaseFolded();
+#endif
+  return key;
 }
 
 bool writeFile(const QString &path, const QByteArray &data, QString *error)
@@ -190,11 +212,16 @@ QVariant readUiValue(QXmlStreamReader &reader)
   return reader.readElementText();
 }
 
-void readContainer(QXmlStreamReader &reader, QList<UiObject> &children);
+void readContainer(QXmlStreamReader &reader, QList<UiObject> &children,
+    int depth);
 
-UiObject readWidget(QXmlStreamReader &reader)
+UiObject readWidget(QXmlStreamReader &reader, int depth)
 {
   UiObject object;
+  if (depth > kMaximumUiNestingDepth) {
+    reader.raiseError(QStringLiteral("Widget nesting limit exceeded."));
+    return object;
+  }
   object.className = reader.attributes().value(QStringLiteral("class")).toString();
   object.objectName = reader.attributes().value(QStringLiteral("name")).toString();
 
@@ -221,10 +248,10 @@ UiObject readWidget(QXmlStreamReader &reader)
         object.properties.insert(propertyName, value);
       }
     } else if (name == QLatin1String("widget")) {
-      object.children.append(readWidget(reader));
+      object.children.append(readWidget(reader, depth + 1));
     } else if (name == QLatin1String("layout")
         || name == QLatin1String("item")) {
-      readContainer(reader, object.children);
+      readContainer(reader, object.children, depth + 1);
     } else {
       reader.skipCurrentElement();
     }
@@ -232,15 +259,20 @@ UiObject readWidget(QXmlStreamReader &reader)
   return object;
 }
 
-void readContainer(QXmlStreamReader &reader, QList<UiObject> &children)
+void readContainer(QXmlStreamReader &reader, QList<UiObject> &children,
+    int depth)
 {
+  if (depth > kMaximumUiNestingDepth) {
+    reader.raiseError(QStringLiteral("Layout nesting limit exceeded."));
+    return;
+  }
   while (reader.readNextStartElement()) {
     const QString name = reader.name().toString();
     if (name == QLatin1String("widget")) {
-      children.append(readWidget(reader));
+      children.append(readWidget(reader, depth + 1));
     } else if (name == QLatin1String("layout")
         || name == QLatin1String("item")) {
-      readContainer(reader, children);
+      readContainer(reader, children, depth + 1);
     } else {
       reader.skipCurrentElement();
     }
@@ -260,12 +292,16 @@ bool parseUi(const QByteArray &bytes, UiObject *root, QString *error)
     foundUi = true;
     while (reader.readNextStartElement()) {
       if (reader.name() == QLatin1String("widget") && !foundRoot) {
-        *root = readWidget(reader);
+        *root = readWidget(reader, 1);
         foundRoot = true;
       } else {
         reader.skipCurrentElement();
       }
     }
+  }
+  /* The end of the ui element can precede a trailing XML error. */
+  while (!reader.atEnd()) {
+    reader.readNext();
   }
   if (reader.hasError()) {
     if (error) {
@@ -495,8 +531,8 @@ QString uniqueChildName(ConversionContext &context, const QString &label,
   QString candidate = base;
   int suffix = 2;
   auto childPath = [&context](const QString &name) {
-    return QFileInfo(QDir(context.outputDirectory).filePath(
-        name + QStringLiteral(".adl"))).absoluteFilePath();
+    return artifactKey(QDir(context.outputDirectory).filePath(
+        name + QStringLiteral(".adl")));
   };
   while (context.usedChildNames.contains(candidate)
       || context.reservedPaths.contains(childPath(candidate))) {
@@ -571,17 +607,15 @@ void convertObject(const UiObject &object, QString &adl,
       QString childAdl = standardHeader(childName,
           QSize(pageWidth, pageHeight));
       convertChildren(page.children, childAdl, context, QPoint());
-      QString error;
-      if (!writeFile(childPath, childAdl.toLatin1(), &error)) {
-        appendRecord(context, page, DisplayConversionDisposition::kOmitted,
-            QStringLiteral("tab_page"), error);
-      } else {
-        context.generatedPaths.append(childPath);
-        appendRecord(context, page, DisplayConversionDisposition::kMapped,
-            QStringLiteral("tab_page"),
-            QStringLiteral("Converted to a file-backed child ADL."),
-            QString(), childName);
+      if (!context.error.isEmpty()
+          || !writeFile(childPath, childAdl.toLatin1(), &context.error)) {
+        return;
       }
+      context.generatedPaths.append(childPath);
+      appendRecord(context, page, DisplayConversionDisposition::kMapped,
+          QStringLiteral("tab_page"),
+          QStringLiteral("Converted to a file-backed child ADL."),
+          QString(), childName);
 
       const QString macros = propertyText(page,
           {"macro", "macros", "macroString"});
@@ -877,6 +911,9 @@ void convertChildren(const QList<UiObject> &objects, QString &adl,
 {
   for (const UiObject &object : objects) {
     convertObject(object, adl, context, offset);
+    if (!context.error.isEmpty()) {
+      return;
+    }
   }
 }
 
@@ -942,6 +979,11 @@ DisplayConversionResult DisplayConverter::convert(
     return result;
   }
   const QByteArray sourceBytes = input.read(kMaximumUiBytes + 1);
+  if (input.error() != QFile::NoError) {
+    result.error = QStringLiteral("Could not read %1: %2")
+        .arg(options.inputPath, input.errorString());
+    return result;
+  }
   if (sourceBytes.size() > kMaximumUiBytes) {
     result.error = QStringLiteral("Input .ui exceeds the 64 MiB safety limit.");
     return result;
@@ -974,10 +1016,10 @@ DisplayConversionResult DisplayConverter::convert(
       QFileInfo(options.reportPath).absoluteFilePath();
   const QString sourceCopyAbsolute =
       QFileInfo(options.sourceCopyPath).absoluteFilePath();
-  if (outputAbsolute == sourceAbsolute || reportAbsolute == sourceAbsolute
-      || outputAbsolute == reportAbsolute
-      || outputAbsolute == sourceCopyAbsolute
-      || reportAbsolute == sourceCopyAbsolute) {
+  const QSet<QString> reservedPaths{
+      artifactKey(sourceAbsolute), artifactKey(outputAbsolute),
+      artifactKey(reportAbsolute), artifactKey(sourceCopyAbsolute)};
+  if (reservedPaths.size() != 4) {
     result.error = QStringLiteral(
         "Input, ADL output, report, and preserved-source destinations "
         "must not overwrite one another.");
@@ -989,8 +1031,7 @@ DisplayConversionResult DisplayConverter::convert(
   context.outputPath = outputInfo.absoluteFilePath();
   context.outputDirectory = outputDirectory;
   context.outputBaseName = outputBaseName;
-  context.reservedPaths = {
-      outputAbsolute, reportAbsolute, sourceCopyAbsolute};
+  context.reservedPaths = reservedPaths;
 
   QRect rootGeometry;
   const QVariant rootGeometryValue =
@@ -1009,14 +1050,17 @@ DisplayConversionResult DisplayConverter::convert(
       QStringLiteral("display"),
       QStringLiteral("Root Qt widget converted to the ADL display."));
   convertChildren(root.children, adl, context, QPoint());
+  if (!context.error.isEmpty()) {
+    result.error = context.error;
+    return result;
+  }
 
   if (!writeFile(options.outputPath, adl.toLatin1(), &result.error)) {
     return result;
   }
   context.generatedPaths.prepend(outputInfo.absoluteFilePath());
 
-  if (sourceAbsolute != sourceCopyAbsolute
-      && !writeFile(options.sourceCopyPath, sourceBytes, &result.error)) {
+  if (!writeFile(options.sourceCopyPath, sourceBytes, &result.error)) {
     return result;
   }
 

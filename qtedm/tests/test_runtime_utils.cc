@@ -52,6 +52,8 @@ void TestRuntimeUtils::sanitizesSddsColumnNames()
   QCOMPARE(RuntimeUtils::sanitizeSddsColumnName(
       QStringLiteral("_PV")), QStringLiteral("PV"));
   QCOMPARE(RuntimeUtils::sanitizeSddsColumnName(
+      QStringLiteral("__2:plot")), QStringLiteral("PV_2_plot"));
+  QCOMPARE(RuntimeUtils::sanitizeSddsColumnName(
       QStringLiteral("prefix:signal.VAL")), QStringLiteral("prefix_signal_VAL"));
   QCOMPARE(RuntimeUtils::sanitizeSddsColumnName(
       QStringLiteral("___"), QStringLiteral("_Pen0")), QStringLiteral("Pen0"));

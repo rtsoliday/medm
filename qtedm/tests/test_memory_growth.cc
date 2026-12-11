@@ -33,6 +33,10 @@ private slots:
   void caInboxAppliesNewestLifecycleStateAfterOverflow();
   void caInboxReconnectClearsPreviousEpochAfterOverflow();
   void caInboxReconnectDeliversUnchangedFirstValue();
+  void caDeliversAlarmStatusChanges();
+  void caClearsObsoleteEnumLabels();
+  void caBoundsFixedWidthText();
+  void caDeliversShortenedWaveformsOnce();
   void caPutDeliversUnchangedNextValue();
   void caSamplesRetainAccessAndClearItOnDisconnect();
   void pluginDiagnosticsAreBoundedAndDeduplicated();
@@ -284,6 +288,12 @@ void TestMemoryGrowth::caInboxReconnectClearsPreviousEpochAfterOverflow()
   target.cachedData.connected = true;
   target.cachedData.hasValue = true;
   target.cachedData.hasControlInfo = true;
+  target.cachedData.hasTimestamp = true;
+  target.cachedData.hasPrecision = true;
+  target.cachedData.hasUnits = true;
+  target.cachedData.units = QStringLiteral("V");
+  target.cachedData.enumStrings << QStringLiteral("Old");
+  target.cachedData.arrayValues << 42.0;
   target.cachedData.numericValue = 42.0;
   manager.instanceIdToChannel_.insert(1, &target);
   manager.callbackChannels_.insert(1);
@@ -328,6 +338,12 @@ void TestMemoryGrowth::caInboxReconnectClearsPreviousEpochAfterOverflow()
   QVERIFY(target.cachedData.connected);
   QVERIFY(!target.cachedData.hasValue);
   QVERIFY(!target.cachedData.hasControlInfo);
+  QVERIFY(!target.cachedData.hasTimestamp);
+  QVERIFY(!target.cachedData.hasPrecision);
+  QVERIFY(!target.cachedData.hasUnits);
+  QVERIFY(target.cachedData.units.isEmpty());
+  QVERIFY(target.cachedData.enumStrings.isEmpty());
+  QVERIFY(target.cachedData.arrayValues.isEmpty());
   QVERIFY(!target.subscribed);
   QCOMPARE(observedConnections, QVector<int>({0, 1}));
   manager.instanceIdToChannel_.clear();
@@ -386,6 +402,123 @@ void TestMemoryGrowth::caInboxReconnectDeliversUnchangedFirstValue()
   QVERIFY(!channel.cachedData.hasControlInfo);
   QCOMPARE(observed, QVector<double>({42.0, 42.0}));
   manager.instanceIdToChannel_.clear();
+}
+
+void TestMemoryGrowth::caDeliversAlarmStatusChanges()
+{
+  SharedChannelManager manager;
+  SharedChannelManager::SharedChannel channel;
+  QVector<int> statuses;
+  SharedChannelManager::Subscriber subscriber;
+  subscriber.valueCallback = [&](const SharedChannelData &data) {
+    statuses.append(data.status);
+  };
+  channel.subscribers.insert(1, subscriber);
+  dbr_time_double value{};
+  value.severity = 1;
+  value.status = 4;
+  event_handler_args args{};
+  args.dbr = &value;
+  args.type = DBR_TIME_DOUBLE;
+  args.count = 1;
+  args.status = ECA_NORMAL;
+  manager.handleValue(&channel, args);
+  value.status = 6;
+  manager.handleValue(&channel, args);
+  manager.handleValue(&channel, args);
+  QCOMPARE(statuses, QVector<int>({4, 6}));
+  QVERIFY(!channel.passiveDelivery.notifyPending);
+}
+
+void TestMemoryGrowth::caClearsObsoleteEnumLabels()
+{
+  SharedChannelManager manager;
+  SharedChannelManager::SharedChannel channel;
+  dbr_ctrl_enum choices{};
+  choices.no_str = 2;
+  choices.strs[1][0] = 'B';
+  event_handler_args args{};
+  args.type = DBR_CTRL_ENUM;
+  args.status = ECA_NORMAL;
+  args.count = 1;
+  args.dbr = &choices;
+  manager.handleControlInfo(&channel, args);
+
+  dbr_time_enum value{};
+  value.value = 1;
+  args.type = DBR_TIME_ENUM;
+  args.dbr = &value;
+  manager.handleValue(&channel, args);
+  QCOMPARE(channel.cachedData.stringValue, QStringLiteral("B"));
+
+  choices.no_str = 1;
+  args.type = DBR_CTRL_ENUM;
+  args.dbr = &choices;
+  manager.handleControlInfo(&channel, args);
+  QVERIFY(channel.cachedData.isEnum);
+  QVERIFY(!channel.cachedData.isString);
+  QVERIFY(channel.cachedData.stringValue.isEmpty());
+}
+
+void TestMemoryGrowth::caBoundsFixedWidthText()
+{
+  SharedChannelManager manager;
+  SharedChannelManager::SharedChannel channel;
+  dbr_ctrl_enum choices{};
+  choices.no_str = MAX_ENUM_STATES + 1;
+  std::fill_n(choices.strs[0], MAX_ENUM_STRING_SIZE, 'A');
+  choices.strs[1][0] = 'B';
+  choices.strs[1][2] = 'C';
+  event_handler_args args{};
+  args.type = DBR_CTRL_ENUM;
+  args.count = 1;
+  args.status = ECA_NORMAL;
+  args.dbr = &choices;
+  manager.handleControlInfo(&channel, args);
+  QCOMPARE(channel.cachedData.enumStrings.size(), MAX_ENUM_STATES);
+  QCOMPARE(channel.cachedData.enumStrings.first(),
+      QString(MAX_ENUM_STRING_SIZE, QLatin1Char('A')));
+  QCOMPARE(channel.cachedData.enumStrings.at(1), QStringLiteral("B"));
+  QCOMPARE(channel.cachedData.displayHigh, double(MAX_ENUM_STATES - 1));
+}
+
+void TestMemoryGrowth::caDeliversShortenedWaveformsOnce()
+{
+  SharedChannelManager manager;
+  SharedChannelManager::SharedChannel channel;
+  channel.cachedData.isArray = true;
+  channel.cachedData.arrayValues = {3.0, 4.0};
+  channel.lastNotifiedValue = 3.0;
+  channel.lastNotifiedSeverity = 0;
+  QVector<double> values;
+  SharedChannelManager::Subscriber subscriber;
+  subscriber.valueCallback = [&](const SharedChannelData &data) {
+    values.append(data.numericValue);
+  };
+  channel.subscribers.insert(1, subscriber);
+  dbr_time_double value{};
+  value.value = 3.0;
+  event_handler_args args{};
+  args.dbr = &value;
+  args.type = DBR_TIME_DOUBLE;
+  args.count = 1;
+  args.status = ECA_NORMAL;
+  manager.handleValue(&channel, args);
+  QCOMPARE(values, QVector<double>({3.0}));
+  QVERIFY(!channel.cachedData.isArray);
+  QVERIFY(channel.cachedData.arrayValues.isEmpty());
+
+  /* A metadata callback delivers the newest value while it is pending. */
+  value.value = 5.0;
+  manager.handleValue(&channel, args);
+  QVERIFY(channel.passiveDelivery.notifyPending);
+  dbr_ctrl_double limits{};
+  args.dbr = &limits;
+  args.type = DBR_CTRL_DOUBLE;
+  manager.handleControlInfo(&channel, args);
+  QCOMPARE(values, QVector<double>({3.0, 5.0}));
+  QVERIFY(!channel.passiveDelivery.notifyPending);
+  QVERIFY(!channel.realtimeDelivery.notifyPending);
 }
 
 void TestMemoryGrowth::caPutDeliversUnchangedNextValue()

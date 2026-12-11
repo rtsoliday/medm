@@ -54,6 +54,7 @@ private slots:
   void imageTracksRuntimeFrameSelection();
   void uncachedGifSeeksAnyFrame();
   void cartesianExportsCsvSddsAndFailures();
+  void cartesianExportPreservesCollidingColumns();
   void cartesianExportReadsWithSdds();
   void rendersWidgetsToExplicitPathsAndReportsFailures();
 };
@@ -518,6 +519,34 @@ void TestPlotGraphicRuntimes::cartesianExportsCsvSddsAndFailures()
   QVERIFY(serializeCartesianPlotData(empty,
       PlotDataExportFormat::kCsv, &error).isEmpty());
   QVERIFY(error.contains(QStringLiteral("no connected traces")));
+  output.close();
+  QVERIFY(!writeCartesianPlotData(empty, outputPath,
+      PlotDataExportFormat::kCsv, &error));
+  QVERIFY(output.open(QIODevice::ReadOnly));
+  QCOMPARE(output.readAll(), csv);
+}
+
+void TestPlotGraphicRuntimes::cartesianExportPreservesCollidingColumns()
+{
+  CartesianPlotElement plot;
+  plot.setTraceXChannel(0, QStringLiteral("Index"));
+  plot.setTraceYChannel(0, QStringLiteral("plot:y"));
+  plot.updateTraceRuntimeData(0, {QPointF(1.0, 2.0)});
+  plot.setTraceXChannel(1, QStringLiteral("Index"));
+  plot.setTraceYChannel(1, QStringLiteral("plot.y"));
+  plot.updateTraceRuntimeData(1, {QPointF(3.0, 4.0), QPointF(5.0, 6.0)});
+
+  const QByteArray csv = serializeCartesianPlotData(
+      plot, PlotDataExportFormat::kCsv);
+  QCOMPARE(csv, QByteArray(
+      "Index,\"Index_2\",\"plot_y\",\"Index_3\",\"plot_y_2\"\n"
+      "0,1,2,3,4\n1,,,5,6\n"));
+  const QByteArray sdds = serializeCartesianPlotData(
+      plot, PlotDataExportFormat::kSdds);
+  QCOMPARE(sdds.count("&column name=Index,"), 1);
+  QVERIFY(sdds.contains("&column name=Index_3,"));
+  QVERIFY(sdds.contains("&column name=plot_y_2,"));
+  QVERIFY(sdds.endsWith("\n2\n0 1 2 3 4\n1 nan nan 5 6\n"));
 }
 
 void TestPlotGraphicRuntimes::cartesianExportReadsWithSdds()
@@ -532,6 +561,9 @@ void TestPlotGraphicRuntimes::cartesianExportReadsWithSdds()
   plot.setTraceYChannel(0, QStringLiteral("plot:y"));
   plot.updateTraceRuntimeData(0, {QPointF(1.25, -10.5),
       QPointF(3.75, std::numeric_limits<double>::quiet_NaN())});
+  plot.setTraceXChannel(1, QStringLiteral("plot.x"));
+  plot.setTraceYChannel(1, QStringLiteral("2:plot"));
+  plot.updateTraceRuntimeData(1, {QPointF(4.0, 5.0), QPointF(6.0, 7.0)});
 
   QTemporaryDir directory;
   QVERIFY(directory.isValid());
@@ -544,7 +576,7 @@ void TestPlotGraphicRuntimes::cartesianExportReadsWithSdds()
    * toolkit's ENUM support must not change the meaning of numeric exports. */
   QProcess process;
   process.start(reader, {path,
-      QStringLiteral("-columns=Index,plot_x,plot_y"),
+      QStringLiteral("-columns=Index,plot_x,plot_y,plot_x_2,PV_2_plot"),
       QStringLiteral("-ignoreFormats")});
   QVERIFY2(process.waitForStarted(), qPrintable(process.errorString()));
   QVERIFY2(process.waitForFinished(), qPrintable(process.errorString()));
@@ -553,15 +585,19 @@ void TestPlotGraphicRuntimes::cartesianExportReadsWithSdds()
   QVERIFY2(process.exitCode() == 0, diagnostic.constData());
   const QStringList values = QString::fromUtf8(process.readAllStandardOutput())
       .split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
-  QCOMPARE(values.size(), 6);
-  const double expected[] = {0.0, 1.25, -10.5, 1.0, 3.75};
-  for (int index = 0; index < 5; ++index) {
+  QCOMPARE(values.size(), 10);
+  const double expected[] = {0.0, 1.25, -10.5, 4.0, 5.0,
+      1.0, 3.75, std::numeric_limits<double>::quiet_NaN(), 6.0, 7.0};
+  for (int index = 0; index < values.size(); ++index) {
+    if (std::isnan(expected[index])) {
+      QCOMPARE(values.at(index).toLower(), QStringLiteral("nan"));
+      continue;
+    }
     bool ok = false;
     const double value = values.at(index).toDouble(&ok);
     QVERIFY2(ok, qPrintable(values.at(index)));
     QCOMPARE(value, expected[index]);
   }
-  QCOMPARE(values.at(5).toLower(), QStringLiteral("nan"));
 }
 
 void TestPlotGraphicRuntimes::

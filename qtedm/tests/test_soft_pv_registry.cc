@@ -1,5 +1,7 @@
 #include <QtTest/QtTest>
 
+#include <memory>
+
 #include "soft_pv_registry.h"
 
 class TestSoftPvRegistry : public QObject
@@ -10,6 +12,8 @@ private slots:
   void expressionChannelInfoRoundTrips();
   void arrayInfoSnapshotsIncludePayloads();
   void deliveryModesCoalesceAndRetainNewestValue();
+  void lastProducerDisconnectsRemainingSubscribers();
+  void callbacksStopDeliveryOnDisconnect();
   void callbackMayRemoveLastProducerAndSubscription();
   void accessCallbackMayRemoveLastProducerAndSubscription();
   void connectionCallbackMayRemoveLastProducerAndSubscription();
@@ -141,6 +145,69 @@ void TestSoftPvRegistry::deliveryModesCoalesceAndRetainNewestValue()
   registry.unregisterName(name);
 }
 
+void TestSoftPvRegistry::lastProducerDisconnectsRemainingSubscribers()
+{
+  auto &registry = SoftPvRegistry::instance();
+  const QString name = QStringLiteral("__test:producer_restart");
+  registry.registerName(name);
+  registry.setConnected(name, true);
+  QVector<bool> connections;
+  QVector<double> values;
+  auto subscription = registry.subscribe(name,
+      [&](const SharedChannelData &data) { values.append(data.numericValue); },
+      [&](bool connected, const SharedChannelData &) {
+        connections.append(connected);
+      });
+  registry.publishValue(name, 1.0);
+  registry.publishValue(name, 2.0);
+  registry.unregisterName(name);
+  SoftPvInfoSnapshot snapshot;
+  QVERIFY(registry.infoSnapshot(name, snapshot));
+  QVERIFY(!snapshot.connected);
+  QVERIFY(!snapshot.hasValue);
+  QCOMPARE(connections, QVector<bool>({true, false}));
+
+  registry.registerName(name);
+  registry.setConnected(name, true);
+  registry.publishValue(name, 3.0);
+  QCOMPARE(values, QVector<double>({1.0, 3.0}));
+  registry.setConnected(name, false);
+  registry.unregisterName(name);
+  QCOMPARE(connections, QVector<bool>({true, false, true, false}));
+}
+
+void TestSoftPvRegistry::callbacksStopDeliveryOnDisconnect()
+{
+  auto &registry = SoftPvRegistry::instance();
+  const QString name = QStringLiteral("__test:disconnect_during_delivery");
+  registry.registerName(name);
+  registry.setConnected(name, true);
+  registry.publishValue(name, 1.0);
+
+  int deliveries = 0;
+  auto initial = registry.subscribe(name,
+      [&](const SharedChannelData &) { ++deliveries; },
+      [&](bool connected, const SharedChannelData &) {
+        if (connected) {
+          registry.setConnected(name, false);
+        }
+      });
+  QCOMPARE(deliveries, 0);
+  initial.reset();
+
+  /* Either subscriber can be first in the hash iteration. */
+  registry.setConnected(name, true);
+  auto disconnect = [&](const SharedChannelData &) {
+    ++deliveries;
+    registry.setConnected(name, false);
+  };
+  auto first = registry.subscribe(name, disconnect);
+  auto second = registry.subscribe(name, disconnect);
+  registry.publishValue(name, 2.0);
+  QCOMPARE(deliveries, 1);
+  registry.unregisterName(name);
+}
+
 void TestSoftPvRegistry::callbackMayRemoveLastProducerAndSubscription()
 {
   auto &registry = SoftPvRegistry::instance();
@@ -150,14 +217,21 @@ void TestSoftPvRegistry::callbackMayRemoveLastProducerAndSubscription()
 
   int callbacks = 0;
   SubscriptionHandle subscription;
+  auto state = std::make_shared<int>(0);
+  bool aliveAfterReset = false;
   subscription = registry.subscribe(name,
-      [&](const SharedChannelData &) {
+      [&, state](const SharedChannelData &) {
         ++callbacks;
+        std::weak_ptr<int> lifetime = state;
+        bool &observed = aliveAfterReset;
         registry.unregisterName(name);
         subscription.reset();
+        observed = !lifetime.expired();
       });
 
+  state.reset();
   registry.publishValue(name, 1.0);
+  QVERIFY(aliveAfterReset);
   QCOMPARE(callbacks, 1);
 
   SoftPvInfoSnapshot snapshot;

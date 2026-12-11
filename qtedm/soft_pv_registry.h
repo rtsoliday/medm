@@ -117,6 +117,8 @@ private:
     int producerCount = 0;
     int writableProducerCount = 0;
     int connectedProducerCount = 0;
+    /* Changes when a callback replaces or invalidates a cached sample. */
+    quint64 valueRevision = 0;
     ValueKind valueKind = ValueKind::kNone;
     bool hasValue = false;
     double value = 0.0;

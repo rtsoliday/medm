@@ -1397,7 +1397,9 @@ output options, <code>screen.ui</code> produces <code>screen.adl</code>,
 <code>screen.qtedm-conversion.json</code>, and
 <code>screen.source.ui</code> beside the input. Input, output, report, and
 preserved-source paths must be distinct. Version 1 accepts one <code>.ui</code>
-input up to 64 MiB.</p>
+input up to 64 MiB and supports up to 256 nested widget, layout, and item
+levels. If a tab page cannot be saved, conversion stops before writing the
+parent display.</p>
 
 <div class="widget-entry">
   <h4><a name="WidgetQtedmNdArrayImage"></a>NTNDArray Image</h4>
@@ -1498,8 +1500,9 @@ as their ordinary channel name.</p>
 used by the active display into a version-1
 <code>.qtedm-snapshot.json</code> file. Scalar numeric, string, enum, character
 array, and numeric-array values retain provider, exact type, timestamp, units,
-limits, connection state, access state, and enum metadata. Capture warnings are
-reported instead of silently inventing unavailable values.</p>
+limits, connection state, access state, and enum metadata. QtEDM reports a
+warning and skips connected PVs that have not supplied a sample yet. It records
+disconnected PVs as unavailable.</p>
 
 <p><em>File &rarr; Compare / Restore PV Snapshot...</em> first shows saved and
 current values side by side. Nothing is selected by default. Rows are eligible
@@ -1614,7 +1617,10 @@ differences, current limitations, and additions:</p>
       <li><strong>Waterfall Plots:</strong> Right-clicking adds "Save Image..." and "Save Data..." entries. Data exports include one row per buffered waveform sample along with relative time, epoch time, valid length, and waveform point columns in SDDS or CSV format.</li>
     </ul>
     <p>SDDS exports use numeric SDDS1 ASCII columns and remain readable by the
-    SDDS6 toolkit. QtEDM does not import SDDS datasets. Plotted EPICS enum values
+    SDDS6 toolkit. QtEDM adds <code>PV_</code> to SDDS column names that start
+    with a digit and appends <code>_2</code>, <code>_3</code>, and so on to
+    distinguish duplicate column names. QtEDM does not import SDDS datasets.
+    Plotted EPICS enum values
     are exported as numeric samples without choice labels; native SDDS6
     <code>ENUM</code> dictionaries are not retained by the plot buffers.</p>
   </li>

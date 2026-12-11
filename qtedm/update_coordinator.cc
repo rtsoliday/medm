@@ -36,7 +36,8 @@ void UpdateCoordinator::requestUpdate(QWidget *widget,
   }
 
   auto pending = pendingWidgets_.find(widget);
-  if (pending == pendingWidgets_.end()) {
+  /* A new widget can reuse a destroyed widget's address before the tick. */
+  if (pending == pendingWidgets_.end() || !pending->widget) {
     PendingUpdate update;
     update.widget = widget;
     update.dirtyRegion = dirtyRegion;

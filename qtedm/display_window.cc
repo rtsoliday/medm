@@ -1,6 +1,7 @@
 #include "display_window.h"
 #include "medm_widget_state.h"
 
+#include "ca_field_utils.h"
 #include "channel_access_context.h"
 #include "command_line_options.h"
 #include "extension_object_registry.h"
@@ -1826,27 +1827,26 @@ void DisplayWindow::exportStripChartData(StripChartElement *stripChart)
     }
   }
 
-  bool success = false;
   const int sampleCount = stripChart->sampleCount();
   const int penCount = stripChart->penCount();
 
   // Gather pen information
   QStringList channelNames;
   QList<int> activePenIndices;
-  QSet<QString> usedColumnNames;
+  QStringList columnNames;
+  QSet<QString> usedColumnNames{QStringLiteral("Time"),
+      QStringLiteral("EPOCHTIME")};
   for (int p = 0; p < penCount; ++p) {
     if (stripChart->penHasData(p)) {
       QString ch = stripChart->channel(p);
       if (ch.isEmpty()) {
         ch = QStringLiteral("Pen%1").arg(p);
       }
-      // Skip duplicate SDDS column names
-      QString sanitizedName = RuntimeUtils::sanitizeSddsColumnName(ch,
-          QStringLiteral("Pen%1").arg(p));
-      if (usedColumnNames.contains(sanitizedName)) {
-        continue;  // Skip this pen - duplicate column name
-      }
-      usedColumnNames.insert(sanitizedName);
+      const QString base = suffix == QStringLiteral("sdds")
+          ? RuntimeUtils::sanitizeSddsColumnName(ch,
+              QStringLiteral("Pen%1").arg(p))
+          : ch;
+      columnNames.append(uniquePlotColumnName(base, usedColumnNames));
       activePenIndices.append(p);
       channelNames.append(ch);
     }
@@ -1859,7 +1859,7 @@ void DisplayWindow::exportStripChartData(StripChartElement *stripChart)
     return;
   }
 
-  QFile file(selectedFile);
+  QSaveFile file(selectedFile);
   if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
     QMessageBox::warning(this, QStringLiteral("Export Failed"),
         QStringLiteral("Failed to open file for writing:\n%1").arg(selectedFile));
@@ -1893,13 +1893,12 @@ void DisplayWindow::exportStripChartData(StripChartElement *stripChart)
 
     // Define columns for each active pen
     for (int i = 0; i < activePenIndices.size(); ++i) {
-      const QString colName = RuntimeUtils::sanitizeSddsColumnName(
-          channelNames[i], QStringLiteral("Pen%1")
-              .arg(activePenIndices[i]));
+      QString description = channelNames.at(i);
+      description.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+      description.replace(QLatin1Char('"'), QStringLiteral("\\\""));
       stream << QStringLiteral("&column name=%1, type=double, "
           "description=\"%2\" &end\n")
-          .arg(colName)
-          .arg(channelNames[i]);
+          .arg(columnNames.at(i), description);
     }
 
     stream << QStringLiteral("&data mode=ascii &end\n");
@@ -1931,13 +1930,13 @@ void DisplayWindow::exportStripChartData(StripChartElement *stripChart)
       }
       stream << QStringLiteral("\n");
     }
-    success = true;
   } else {
     // Export as CSV format
     // Header row
     stream << QStringLiteral("Time,EPOCHTIME");
-    for (const QString &ch : channelNames) {
-      stream << QStringLiteral(",\"") << ch << QStringLiteral("\"");
+    for (QString column : columnNames) {
+      column.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+      stream << QStringLiteral(",\"") << column << QLatin1Char('"');
     }
     stream << QStringLiteral("\n");
 
@@ -1965,12 +1964,10 @@ void DisplayWindow::exportStripChartData(StripChartElement *stripChart)
       }
       stream << QStringLiteral("\n");
     }
-    success = true;
   }
 
-  file.close();
-
-  if (!success) {
+  stream.flush();
+  if (stream.status() != QTextStream::Ok || !file.commit()) {
     QMessageBox::warning(this, QStringLiteral("Export Failed"),
         QStringLiteral("Failed to export strip chart data to:\n%1").arg(selectedFile));
   }
@@ -2122,9 +2119,7 @@ void DisplayWindow::exportWaterfallPlotData(WaterfallPlotElement *plot)
     return;
   }
 
-  const int sampleCount = plot->bufferedSampleCount();
-  const int waveformLength = plot->waveformLength();
-  if (sampleCount <= 0 || waveformLength <= 0) {
+  if (plot->bufferedSampleCount() <= 0 || plot->waveformLength() <= 0) {
     QMessageBox::warning(this, QStringLiteral("Export Failed"),
         QStringLiteral("No data available to export.\n"
             "The waterfall plot has no buffered waveform samples."));
@@ -2179,7 +2174,15 @@ void DisplayWindow::exportWaterfallPlotData(WaterfallPlotElement *plot)
     }
   }
 
-  QFile file(selectedFile);
+  /* Acquisition continues while the file dialog is open. */
+  const int sampleCount = plot->bufferedSampleCount();
+  const int waveformLength = plot->waveformLength();
+  if (sampleCount <= 0 || waveformLength <= 0) {
+    QMessageBox::warning(this, QStringLiteral("Export Failed"),
+        QStringLiteral("The waterfall plot has no buffered samples."));
+    return;
+  }
+  QSaveFile file(selectedFile);
   if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
     QMessageBox::warning(this, QStringLiteral("Export Failed"),
         QStringLiteral("Failed to open file for writing:\n%1")
@@ -2214,7 +2217,6 @@ void DisplayWindow::exportWaterfallPlotData(WaterfallPlotElement *plot)
 
   QTextStream stream(&file);
   setUtf8Encoding(stream);
-  bool success = false;
 
   if (suffix == QStringLiteral("sdds")) {
     stream << QStringLiteral("SDDS1\n");
@@ -2273,7 +2275,6 @@ void DisplayWindow::exportWaterfallPlotData(WaterfallPlotElement *plot)
       }
       stream << QStringLiteral("\n");
     }
-    success = true;
   } else {
     stream << QStringLiteral("Sample,Time,EPOCHTIME,Length");
     for (int i = 0; i < waveformLength; ++i) {
@@ -2313,12 +2314,10 @@ void DisplayWindow::exportWaterfallPlotData(WaterfallPlotElement *plot)
       }
       stream << QStringLiteral("\n");
     }
-    success = true;
   }
 
-  file.close();
-
-  if (!success) {
+  stream.flush();
+  if (stream.status() != QTextStream::Ok || !file.commit()) {
     QMessageBox::warning(this, QStringLiteral("Export Failed"),
         QStringLiteral("Failed to export waterfall plot data to:\n%1")
             .arg(selectedFile));
@@ -12109,7 +12108,7 @@ QString DisplayWindow::fetchPvInfoRelatedField(const QString &channelName,
     return QString();
   }
 
-  return QString::fromLatin1(value);
+  return CaFieldUtils::text(value);
 }
 
 
@@ -12268,7 +12267,7 @@ bool DisplayWindow::fetchCaPvInfoArray(chid channelId,
     array.isStringArray = true;
     const dbr_string_t *strings = &value->value;
     for (unsigned long i = 0; i < count; ++i) {
-      array.stringValues.append(QString::fromLatin1(strings[i]));
+      array.stringValues.append(CaFieldUtils::text(strings[i]));
     }
     if (!array.stringValues.isEmpty()) {
       details.value = array.stringValues.first();
@@ -12527,7 +12526,7 @@ bool DisplayWindow::populatePvInfoDetails(const QString &channelName, chid exist
   if (status == ECA_NORMAL) {
     status = ca_pend_io(kPvInfoTimeoutSeconds);
     if (status == ECA_NORMAL) {
-      details.value = QString::fromLatin1(timeValue.value);
+      details.value = CaFieldUtils::text(timeValue.value);
       details.hasValue = true;
       details.timestamp = timeValue.stamp;
       details.hasTimestamp = true;
@@ -12549,9 +12548,7 @@ bool DisplayWindow::populatePvInfoDetails(const QString &channelName, chid exist
     if (status == ECA_NORMAL) {
       status = ca_pend_io(kPvInfoTimeoutSeconds);
       if (status == ECA_NORMAL) {
-        for (unsigned short i = 0; i < ctrl.no_str; ++i) {
-          details.states.append(QString::fromLatin1(ctrl.strs[i]));
-        }
+        details.states = CaFieldUtils::enumLabels(ctrl);
         details.hasStates = !details.states.isEmpty();
       }
     }
@@ -12590,7 +12587,7 @@ bool DisplayWindow::populatePvInfoDetails(const QString &channelName, chid exist
         details.hasLimits = true;
         details.precision = ctrl.precision;
         details.hasPrecision = (ctrl.precision >= 0);
-        details.units = QString::fromLatin1(ctrl.units);
+        details.units = CaFieldUtils::text(ctrl.units);
         details.hasUnits = !details.units.trimmed().isEmpty();
       }
     }
@@ -12716,7 +12713,9 @@ bool DisplayWindow::captureSnapshotEntry(const QString &channelName,
           ? QStringLiteral("%1 has no connected value.").arg(entry.pvName)
           : QStringLiteral("%1: %2").arg(entry.pvName, details.error);
     }
-    return true;
+    /* A connected PV awaiting its first sample cannot be represented by
+     * a connected null value. Skip it and keep the other entries. */
+    return !details.connected;
   }
 
   if (details.hasArrayData && details.arrayData.isCharArray) {
@@ -23798,6 +23797,9 @@ bool DisplayWindow::writeAdlFile(const QString &filePath) const
     setLatin1Encoding(stream);
     writeAdlToStream(stream, filePath);
     stream.flush();
+    if (stream.status() != QTextStream::Ok) {
+      return false;
+    }
   }
 
   if (!file.commit()) {

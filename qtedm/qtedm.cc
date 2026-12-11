@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFrame>
@@ -213,15 +214,15 @@ bool writeTextFile(const QString &path, const QByteArray &data,
   if (!ensureParentDirectoryExists(path, errorMessage)) {
     return false;
   }
-  QFile file(path);
-  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly)) {
     if (errorMessage) {
       *errorMessage = QStringLiteral("Failed to open %1 for writing: %2")
           .arg(path, file.errorString());
     }
     return false;
   }
-  if (file.write(data) != data.size()) {
+  if (file.write(data) != data.size() || !file.commit()) {
     if (errorMessage) {
       *errorMessage = QStringLiteral("Failed to write %1: %2")
           .arg(path, file.errorString());

@@ -126,6 +126,8 @@ private slots:
   void converterProducesDeterministicDisplaysAndReport();
   void converterPreservesUnicodeThroughLoadAndSave();
   void converterRejectsMalformedAndUnsupportedInputs();
+  void converterChecksTheWholeDocumentAndNesting();
+  void converterPreservesSourceAndRejectsFailedTabWrites();
   void converterUsesSafeDefaultsAndAvoidsArtifactCollisions();
   void tabbedChildLoadFailureDoesNotLeakWindow();
   void decoderSupportsEveryScalarType();
@@ -508,6 +510,62 @@ void TestDisplayImportNdArray::converterRejectsMalformedAndUnsupportedInputs()
       DisplayConverter::convert(overwriteOptions);
   QVERIFY(!overwriteResult.success);
   QVERIFY(overwriteResult.error.contains(QStringLiteral("overwrite")));
+}
+
+void TestDisplayImportNdArray::converterChecksTheWholeDocumentAndNesting()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  DisplayConversionOptions options;
+  options.inputPath = directory.filePath(QStringLiteral("input.ui"));
+  options.outputPath = directory.filePath(QStringLiteral("output.adl"));
+  const QByteArray start = "<ui><widget class=\"QWidget\">";
+  const QByteArray end = "</widget></ui>";
+  const QList<QByteArray> malformed = {
+      start + end + "<ui/>",
+      start + QByteArray("<layout><item>").repeated(150)
+          + QByteArray("</item></layout>").repeated(150) + end,
+      start + QByteArray("<widget>").repeated(300)
+          + QByteArray("</widget>").repeated(300) + end};
+  for (const QByteArray &bytes : malformed) {
+    QFile input(options.inputPath);
+    QVERIFY(input.open(QIODevice::WriteOnly));
+    QCOMPARE(input.write(bytes), qint64(bytes.size()));
+    input.close();
+    const auto result = DisplayConverter::convert(options);
+    QVERIFY(!result.success);
+    QVERIFY(result.error.contains(QStringLiteral("XML")));
+    QVERIFY(!QFileInfo::exists(options.outputPath));
+  }
+}
+
+void TestDisplayImportNdArray::
+    converterPreservesSourceAndRejectsFailedTabWrites()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  DisplayConversionOptions options;
+  options.inputPath = directory.filePath(QStringLiteral("input.ui"));
+  QVERIFY(QFile::copy(fixturePath(), options.inputPath));
+  options.outputPath = directory.filePath(QStringLiteral("screen.adl"));
+  options.sourceCopyPath = options.inputPath;
+  QVERIFY(!DisplayConverter::convert(options).success);
+  options.sourceCopyPath.clear();
+#ifdef Q_OS_UNIX
+  const QString alias = directory.filePath(QStringLiteral("alias.adl"));
+  QVERIFY(QFile::link(options.inputPath, alias));
+  options.reportPath = alias;
+  QVERIFY(!DisplayConverter::convert(options).success);
+  QCOMPARE(readAll(options.inputPath), readAll(fixturePath()));
+  options.reportPath.clear();
+#endif
+  const QString child = directory.filePath(
+      QStringLiteral("screen_tab_overview.adl"));
+  QVERIFY(QDir().mkdir(child));
+  const auto result = DisplayConverter::convert(options);
+  QCOMPARE(result.exitCode(), 1);
+  QVERIFY2(result.error.contains(child), qPrintable(result.error));
+  QVERIFY(!QFileInfo::exists(options.outputPath));
 }
 
 void TestDisplayImportNdArray::decoderSupportsEveryScalarType()

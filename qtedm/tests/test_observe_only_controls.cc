@@ -195,6 +195,8 @@ private slots:
   void emptyWaveformStatusFitsViewport_data();
   void emptyWaveformStatusFitsViewport();
   void pvaSnapshotsCopySharedArrays();
+  void disconnectedPvaChannelDoesNotDeliverPendingSample();
+  void captureSkipsConnectedPvWithoutSample();
   void shellCommandsDoNotBlockTheGuiThread();
   void observeOnlyBlocksShellCommands();
   void shellCommandMacroChecksUseSubstitutionSites();
@@ -3286,6 +3288,45 @@ void TestObserveOnlyControls::pvaSnapshotsCopySharedArrays()
   data.arrayValues = {4, 5};
   PvaChannelManager::copySnapshotValue(data, snapshot);
   QCOMPARE(snapshot.arrayValues, data.arrayValues);
+}
+
+void TestObserveOnlyControls::disconnectedPvaChannelDoesNotDeliverPendingSample()
+{
+  PvaChannelManager manager;
+  PvaChannelManager::PvaChannel channel;
+  channel.cachedData.hasValue = true;
+  int deliveries = 0;
+  PvaChannelManager::Subscriber subscriber;
+  subscriber.valueCallback = [&](const SharedChannelData &) { ++deliveries; };
+  channel.subscribers.insert(1, subscriber);
+  manager.notifySubscribers(&channel, ChannelDeliveryMode::kPassive);
+  QCOMPARE(deliveries, 0);
+  channel.connected = true;
+  manager.notifySubscribers(&channel, ChannelDeliveryMode::kPassive);
+  QCOMPARE(deliveries, 1);
+}
+
+void TestObserveOnlyControls::captureSkipsConnectedPvWithoutSample()
+{
+  DisplayWindow window(QApplication::palette(), QApplication::palette(),
+      QApplication::font(), QApplication::font(),
+      std::make_shared<DisplayState>());
+  auto &soft = SoftPvRegistry::instance();
+  const QString name = QStringLiteral("__test:awaiting_sample");
+  soft.registerName(name, true);
+  registeredNames_.append(name);
+  soft.setConnected(name, true);
+  PvSnapshotEntry entry;
+  QString warning;
+  QVERIFY(!window.captureSnapshotEntry(name, entry, &warning));
+  QVERIFY(!warning.isEmpty());
+  soft.publishValue(name, 4.25);
+  QVERIFY(window.captureSnapshotEntry(name, entry, nullptr));
+  QCOMPARE(entry.value.toDouble(), 4.25);
+  soft.setConnected(name, false);
+  QVERIFY(window.captureSnapshotEntry(name, entry, nullptr));
+  QVERIFY(!entry.connected);
+  QVERIFY(entry.value.isNull());
 }
 
 void TestObserveOnlyControls::shellCommandsDoNotBlockTheGuiThread()

@@ -104,6 +104,7 @@ void SoftPvRegistry::unregisterName(const QString &name, bool writable)
   }
 
   const bool wasWritable = entry->writableProducerCount > 0;
+  const bool wasConnected = entry->connectedProducerCount > 0;
   --entry->producerCount;
   if (writable && entry->writableProducerCount > 0) {
     --entry->writableProducerCount;
@@ -115,9 +116,12 @@ void SoftPvRegistry::unregisterName(const QString &name, bool writable)
     entry->connectedProducerCount = entry->producerCount;
   }
 
-  /* A callback may remove the last subscriber while this function still
-   * needs the entry.  Keep it alive until the final cleanup below. */
+  /* The last producer may go away without an explicit disconnect. */
   ++entry->dispatchDepth;
+  if (wasConnected && entry->connectedProducerCount == 0) {
+    clearValue(entry);
+    dispatchConnectionCallbacks(entry);
+  }
   if (wasWritable != (entry->writableProducerCount > 0)) {
     dispatchAccessRightsCallbacks(entry);
   }
@@ -506,14 +510,17 @@ SubscriptionHandle SoftPvRegistry::subscribe(const QString &name,
   entry->subscribers.insert(subscriber.id, subscriber);
   subscriptionToEntry_.insert(subscriber.id, entry);
 
-  SharedChannelData data = buildData(*entry);
+  const quint64 revision = entry->valueRevision;
+  const SharedChannelData data = buildData(*entry);
   if (subscriber.connectionCallback) {
     subscriber.connectionCallback(data.connected, data);
   }
   if (subscriber.accessRightsCallback) {
     subscriber.accessRightsCallback(true, entry->writableProducerCount > 0);
   }
-  if (data.connected && data.hasValue && subscriber.valueCallback) {
+  /* Connection and access callbacks may have withdrawn this sample. */
+  if (data.connected && data.hasValue && subscriber.valueCallback
+      && revision == entry->valueRevision) {
     subscriber.valueCallback(data);
   }
 
@@ -582,6 +589,7 @@ void SoftPvRegistry::stampValue(Entry *entry)
   if (!entry) {
     return;
   }
+  ++entry->valueRevision;
   epicsTimeGetCurrent(&entry->timestamp);
   entry->hasTimestamp = true;
 }
@@ -591,6 +599,9 @@ void SoftPvRegistry::clearValue(Entry *entry)
   if (!entry) {
     return;
   }
+  ++entry->valueRevision;
+  entry->realtimeDelivery = DeliveryState{};
+  entry->passiveDelivery = DeliveryState{};
   entry->valueKind = ValueKind::kNone;
   entry->hasValue = false;
   entry->value = 0.0;
@@ -697,9 +708,14 @@ void SoftPvRegistry::dispatchAccessRightsCallbacks(Entry *entry)
   const bool writable = entry->writableProducerCount > 0;
   ++entry->dispatchDepth;
   for (quint64 subscriberId : subscriberIds) {
+    if (writable != (entry->writableProducerCount > 0)) {
+      break;
+    }
     if (Subscriber *subscriber = findSubscriber(entry, subscriberId)) {
       if (subscriber->accessRightsCallback) {
-        subscriber->accessRightsCallback(true, writable);
+        /* Keep the callable alive even if it removes its subscription. */
+        auto callback = subscriber->accessRightsCallback;
+        callback(true, writable);
       }
     }
   }
@@ -719,9 +735,13 @@ void SoftPvRegistry::dispatchConnectionCallbacks(Entry *entry)
   const SharedChannelData data = buildData(*entry);
   ++entry->dispatchDepth;
   for (quint64 subscriberId : subscriberIds) {
+    if (data.connected != (entry->connectedProducerCount > 0)) {
+      break;
+    }
     if (Subscriber *subscriber = findSubscriber(entry, subscriberId)) {
       if (subscriber->connectionCallback) {
-        subscriber->connectionCallback(data.connected, data);
+        auto callback = subscriber->connectionCallback;
+        callback(data.connected, data);
       }
     }
   }
@@ -739,13 +759,18 @@ void SoftPvRegistry::dispatchValueCallbacks(Entry *entry,
   subscriberIds.reserve(entry->subscribers.size());
   subscriberIds = entry->subscribers.keys().toVector();
 
+  const quint64 revision = entry->valueRevision;
   const SharedChannelData data = buildData(*entry);
   ++entry->dispatchDepth;
   for (quint64 subscriberId : subscriberIds) {
+    if (revision != entry->valueRevision) {
+      break;
+    }
     if (Subscriber *subscriber = findSubscriber(entry, subscriberId)) {
       if (subscriber->deliveryMode == deliveryMode
           && subscriber->valueCallback) {
-        subscriber->valueCallback(data);
+        auto callback = subscriber->valueCallback;
+        callback(data);
       }
     }
   }

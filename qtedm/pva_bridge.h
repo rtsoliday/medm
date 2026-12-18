@@ -45,8 +45,15 @@ struct PvaBridgeData
 
 struct PvaBridgeChannel;
 
+/* Seconds a new channel waits to connect. A write or a one-shot read uses
+ * its channel at once, so it waits the full second; a display subscription
+ * waits briefly, and a channel that answers later is picked up by polling. */
+constexpr double kPvaBridgeConnectTimeoutSeconds = 1.0;
+constexpr double kPvaBridgeSubscribeConnectTimeoutSeconds = 0.1;
+
 PvaBridgeChannel *pvaBridgeCreateChannel(const std::string &rawName,
-    const std::string &pvName, long requestedType, long elementCount);
+    const std::string &pvName, long requestedType, long elementCount,
+    double connectTimeoutSeconds = kPvaBridgeConnectTimeoutSeconds);
 void pvaBridgeDestroyChannel(PvaBridgeChannel *channel);
 
 bool pvaBridgeRefresh(PvaBridgeChannel *channel, bool updatesPaused);

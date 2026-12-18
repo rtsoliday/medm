@@ -167,6 +167,15 @@ void PolylineElement::paintEvent(QPaintEvent *event)
   if (localPolyline_.size() < 2) {
     return;
   }
+  /* MEDM's butt-capped X lines draw nothing for a polyline whose points
+   * all coincide; Qt drew a stray dot. The selection outline still shows. */
+  const bool degenerate = std::all_of(localPolyline_.cbegin(),
+      localPolyline_.cend(), [this](const QPoint &point) {
+        return point == localPolyline_.first();
+      });
+  if (degenerate && !isSelected()) {
+    return;
+  }
 
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, false);
@@ -176,7 +185,9 @@ void PolylineElement::paintEvent(QPaintEvent *event)
   QPen pen = medmLinePen(effectiveColor, lineWidth_, lineStyle_);
   painter.setPen(pen);
   painter.setBrush(Qt::NoBrush);
-  painter.drawPolyline(localPolyline_);
+  if (!degenerate) {
+    painter.drawPolyline(localPolyline_);
+  }
 
   if (isSelected()) {
     drawSelectionOutline(painter, rect().adjusted(0, 0, -1, -1));

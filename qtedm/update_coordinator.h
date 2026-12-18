@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <QElapsedTimer>
 #include <QHash>
 #include <QPointer>
@@ -14,7 +16,7 @@ class QWidget;
  * Instead of each widget calling update() immediately when data changes,
  * widgets register their pending updates with this coordinator. The
  * coordinator batches all pending updates and triggers them at a fixed
- * rate (default 5Hz = 200ms), reducing event loop congestion from
+ * rate (default 10Hz = 100ms, MEDM's rate), reducing event loop congestion from
  * many individual paint events.
  *
  * The coordinator also implements adaptive rate throttling similar to
@@ -43,8 +45,26 @@ public:
       const QRegion &dirtyRegion = QRegion());
 
   /**
+   * @brief Run an action at the next tick instead of now.
+   *
+   * Showing or hiding a widget makes Qt repaint as soon as control returns
+   * to the event loop, so data-driven visibility changes made one at a
+   * time repainted a busy display after every batch of Channel Access
+   * events. Deferred actions run at the tick, before the pending updates,
+   * so their repaints join the tick's. A newer action replaces one still
+   * pending under the same key; the key's owner must cancel it before it
+   * is destroyed.
+   */
+  void deferAction(const void *key, std::function<void()> action);
+
+  /**
+   * @brief Drop the action pending under a key, if any.
+   */
+  void cancelAction(const void *key);
+
+  /**
    * @brief Set the update interval in milliseconds.
-   * Default is 200ms (5Hz). Minimum is 100ms (10Hz).
+   * Default is 100ms (10Hz). Minimum is 100ms (10Hz).
    */
   void setUpdateInterval(int intervalMs);
 
@@ -83,8 +103,9 @@ private:
 
   QTimer *timer_ = nullptr;
   QHash<QWidget *, PendingUpdate> pendingWidgets_;
-  int baseIntervalMs_ = 200;     // Base interval (5Hz default)
-  int currentIntervalMs_ = 200;  // Current interval (may be increased by throttling)
+  QHash<const void *, std::function<void()>> pendingActions_;
+  int baseIntervalMs_ = 100;     // Base interval (10Hz, as MEDM)
+  int currentIntervalMs_ = 100;  // Current interval (may be increased by throttling)
 
   // Adaptive throttling state (similar to StripChartElement)
   QElapsedTimer elapsedTimer_;

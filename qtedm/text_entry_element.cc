@@ -5,6 +5,7 @@
 
 #include <QCoreApplication>
 #include <QEvent>
+#include <QFontMetrics>
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
@@ -20,6 +21,10 @@
 #include "medm_widget_state.h"
 
 namespace {
+
+/* GOOD_MARGIN_DIVISOR in medmWidget.h: MEDM gives its XmTextField margins
+ * of a tenth of the height, none at twice the divisor or less. */
+constexpr int kMarginDivisor = 10;
 
 QColor alarmColorForSeverity(short severity)
 {
@@ -46,7 +51,9 @@ TextEntryElement::TextEntryElement(QWidget *parent)
   setAutoFillBackground(false);
   lineEdit_->setReadOnly(true);
   lineEdit_->setFrame(true);
-  lineEdit_->setAlignment(Qt::AlignLeft);
+  /* MEDM's XmTextField puts its text at the top; updateTextMargins()
+   * places it as MEDM does. */
+  lineEdit_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
   lineEdit_->setFocusPolicy(Qt::StrongFocus);
   lineEdit_->setContextMenuPolicy(Qt::NoContextMenu);
   lineEdit_->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -535,6 +542,27 @@ void TextEntryElement::updateFontForGeometry()
   const QFont newFont = medmCompatibleTextFont(lineEdit_->text(), available);
   if (!newFont.family().isEmpty() && lineEdit_->font() != newFont) {
     lineEdit_->setFont(newFont);
+  }
+  updateTextMargins();
+}
+
+/* MEDM's XmTextField starts the text inside its 2-pixel bevel plus a margin
+ * of a tenth of the height (medmTextEntry.c), with the baseline one maximum
+ * glyph ascent below that. QLineEdit adds 2 pixels on the left and 1 on top
+ * inside the frame and puts the baseline one font ascent below its line
+ * top; the text margins make up the difference. A fixed offset matched only
+ * entries of 20 pixels or less: taller ones sat up to 7 pixels left of and
+ * 11 pixels above MEDM's text. */
+void TextEntryElement::updateTextMargins()
+{
+  const int margin = height() <= 2 * kMarginDivisor
+      ? 0 : height() / kMarginDivisor;
+  const QFont font = lineEdit_->font();
+  const int ascentGap = medmFontMaxAscent(font)
+      - QFontMetrics(font).ascent();
+  const QMargins margins(margin - 2, margin + ascentGap - 1, 0, 0);
+  if (lineEdit_->textMargins() != margins) {
+    lineEdit_->setTextMargins(margins);
   }
 }
 

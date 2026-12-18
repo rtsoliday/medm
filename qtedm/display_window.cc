@@ -2397,6 +2397,18 @@ bool DisplayWindow::eventFilter(QObject *watched, QEvent *event)
     return QMainWindow::eventFilter(watched, event);
   }
 
+  /* In execute mode every display filters every event of the application,
+   * paints and timers included. Only mouse buttons, mouse moves and, while
+   * picking, key presses are handled below, so the rest skip the cast and
+   * the walk up the parent chain. */
+  const QEvent::Type eventType = event->type();
+  const bool mouseEventType = eventType == QEvent::MouseButtonPress
+      || eventType == QEvent::MouseMove
+      || eventType == QEvent::MouseButtonRelease;
+  if (!mouseEventType && eventType != QEvent::KeyPress) {
+    return QMainWindow::eventFilter(watched, event);
+  }
+
   auto *target = qobject_cast<QWidget *>(watched);
   const bool belongsToDisplay =
       target && (target == this || isAncestorOf(target));
@@ -28782,9 +28794,16 @@ void DisplayWindow::insertElementInStack(int insertIndex, QWidget *element)
   if (!element) {
     return;
   }
-  for (const QPointer<QWidget> &pointer : elementStack_) {
-    if (pointer.data() == element) {
-      return;
+  /* The set holds every live stack member, and may also hold the address
+   * of a destroyed one until the next stacking refresh. Missing from the
+   * set means missing from the stack; only a hit, which a new widget at a
+   * reused address can produce, needs the linear check. Scanning for every
+   * element made loading a large display quadratic. */
+  if (elementStackSet_.contains(element)) {
+    for (const QPointer<QWidget> &pointer : elementStack_) {
+      if (pointer.data() == element) {
+        return;
+      }
     }
   }
   if (insertIndex < 0 || insertIndex > elementStack_.size()) {

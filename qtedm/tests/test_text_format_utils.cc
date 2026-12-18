@@ -65,7 +65,9 @@ void TestTextFormatUtils::formatsSexagesimalAndIntegers()
   QCOMPARE(TextFormatUtils::formatHex(255), QStringLiteral("0xff"));
   QCOMPARE(TextFormatUtils::formatHex(-2), QStringLiteral("0xfffffffe"));
   QCOMPARE(TextFormatUtils::formatHex(-255), QStringLiteral("0xffffff01"));
-  QCOMPARE(TextFormatUtils::formatOctal(493), QStringLiteral("755"));
+  QCOMPARE(TextFormatUtils::formatOctal(493), QStringLiteral("0755"));
+  QCOMPARE(TextFormatUtils::formatOctal(-83), QStringLiteral("-0123"));
+  QCOMPARE(TextFormatUtils::formatOctal(0), QStringLiteral("0"));
 }
 
 void TestTextFormatUtils::formatsMinimumSignedInteger()
@@ -79,7 +81,7 @@ void TestTextFormatUtils::formatsMinimumSignedInteger()
           + QString::number(static_cast<qulonglong>(
               static_cast<unsigned long>(minimum) & 0xffffffffUL), 16));
   QCOMPARE(TextFormatUtils::formatOctal(minimum),
-      QStringLiteral("-")
+      QStringLiteral("-0")
           + QString::number(static_cast<qulonglong>(magnitude), 8));
 }
 

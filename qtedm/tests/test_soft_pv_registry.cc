@@ -129,12 +129,11 @@ void TestSoftPvRegistry::deliveryModesCoalesceAndRetainNewestValue()
   QCOMPARE(passiveValues, 1);
   QCOMPARE(realtimeValues, 1);
 
+  /* Both modes deliver at most every 100 ms, MEDM's redraw rate, and
+   * coalesce the values in between to the newest. */
   QTest::qWait(100);
   QCOMPARE(realtimeValues, 2);
   QCOMPARE(realtimeLatest, 3.0);
-  QCOMPARE(passiveValues, 1);
-
-  QTest::qWait(110);
   QCOMPARE(passiveValues, 2);
   QCOMPARE(passiveLatest, 3.0);
 

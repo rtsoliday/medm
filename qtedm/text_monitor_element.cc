@@ -35,6 +35,9 @@ QColor alarmColorForSeverity(short severity)
 TextMonitorElement::TextMonitorElement(QWidget *parent)
   : QLabel(parent)
 {
+  /* A channel's string is shown as typed. Qt::AutoText rendered one that
+   * looked like markup, such as "<b>OK", as rich text. */
+  setTextFormat(Qt::PlainText);
   setAutoFillBackground(true);
   setWordWrap(false);
   // Reduce margins to match MEDM text positioning and maximize text space

@@ -534,8 +534,11 @@ public:
         return QObject::eventFilter(watched, event);
       }
       switch (event->type()) {
-      case QEvent::ShowToParent:
-      case QEvent::HideToParent:
+      /* Showing or hiding an element changes neither Qt's sibling order
+       * nor the layer refreshStackingOrder() assigns it, so it needs no
+       * restack. Restacking for each one classified every element of the
+       * display again: status graphics toggling at a few hertz on a display
+       * of 11,000 elements took most of the GUI thread. */
       case QEvent::ParentChange:
       case QEvent::ZOrderChange:
         owner_->requestStackingOrderRefresh();

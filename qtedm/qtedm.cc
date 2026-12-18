@@ -2515,6 +2515,10 @@ int main(int argc, char *argv[])
   const bool minimizeMainWindow =
       options.startInExecuteMode && loadedAnyDisplay;
   if (minimizeMainWindow) {
+    /* Placed first, as MEDM's iconic main shell is ("Medm.geometry: -5+5"):
+     * without a window manager nothing minimizes it, and at (0,0) it covered
+     * the displays opened there. Restored later, it opens at the top right. */
+    positionWindowTopRight(&win, kMainWindowRightMargin, kMainWindowTopMargin);
     win.showMinimized();
   } else {
     win.show();

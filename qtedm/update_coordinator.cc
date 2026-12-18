@@ -1,5 +1,7 @@
 #include "update_coordinator.h"
 
+#include <algorithm>
+
 #include <QWidget>
 
 UpdateCoordinator &UpdateCoordinator::instance()
@@ -54,6 +56,20 @@ void UpdateCoordinator::requestUpdate(QWidget *widget,
   }
 }
 
+void UpdateCoordinator::deferAction(const void *key,
+    std::function<void()> action)
+{
+  if (!key || !action) {
+    return;
+  }
+  pendingActions_.insert(key, std::move(action));
+}
+
+void UpdateCoordinator::cancelAction(const void *key)
+{
+  pendingActions_.remove(key);
+}
+
 void UpdateCoordinator::setUpdateInterval(int intervalMs)
 {
   if (intervalMs < kMinIntervalMs) {
@@ -103,8 +119,10 @@ void UpdateCoordinator::processPendingUpdates()
         // Increase interval to reduce load
         currentIntervalMs_ += kIntervalIncrementMs;
         if (currentIntervalMs_ > kMaxIntervalMs) {
-          // Reset to base if we've slowed down too much
-          currentIntervalMs_ = baseIntervalMs_;
+          /* Stay at the slowest rate while the load lasts. Snapping back
+           * to the base rate here would repaint at full speed again just
+           * when the display is most overloaded. */
+          currentIntervalMs_ = std::max(baseIntervalMs_, kMaxIntervalMs);
         }
         lateTickCount_ = 0;
         if (timer_) {
@@ -133,6 +151,16 @@ void UpdateCoordinator::processPendingUpdates()
     }
   }
   expectedTickTimeMs_ = nowMs + currentIntervalMs_;
+
+  /* Run a private copy: an action deferring another leaves it for the
+   * next tick. */
+  if (!pendingActions_.isEmpty()) {
+    QHash<const void *, std::function<void()>> actions;
+    actions.swap(pendingActions_);
+    for (auto it = actions.begin(); it != actions.end(); ++it) {
+      it.value()();
+    }
+  }
 
   if (pendingWidgets_.isEmpty()) {
     return;

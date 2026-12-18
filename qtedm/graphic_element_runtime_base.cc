@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include <QDebug>
+#include <QPointer>
 
 #include <db_access.h>
 
@@ -15,6 +16,7 @@
 #include "runtime_utils.h"
 #include "pv_channel_manager.h"
 #include "startup_timing.h"
+#include "update_coordinator.h"
 
 /* Implementation of ElementCalcChannelTraits for ImageElement.
  * Images need channels if they have a calc expression for frame selection. */
@@ -46,6 +48,7 @@ template <typename ElementType, size_t ChannelCount>
 GraphicElementRuntimeBase<ElementType, ChannelCount>::~GraphicElementRuntimeBase()
 {
   stop();
+  UpdateCoordinator::instance().cancelAction(this);
 }
 
 template <typename ElementType, size_t ChannelCount>
@@ -175,8 +178,8 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::resetState()
   if (element_) {
     element_->setRuntimeConnected(false);
     element_->setRuntimeSeverity(0);
-    element_->setRuntimeVisible(true);
   }
+  applyRuntimeVisibility(true);
 }
 
 template <typename ElementType, size_t ChannelCount>
@@ -293,7 +296,9 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::handleChannelData(
     element_->setRuntimeSeverity(data.severity);
   }
 
+  deferVisibility_ = true;
   evaluateState();
+  deferVisibility_ = false;
 
   if (!initialUpdateReported_ && channel.hasValue) {
     auto &tracker = StartupUiSettlingTracker::instance();
@@ -328,14 +333,14 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::evaluateState()
   if (!anyChannels) {
     element_->setRuntimeConnected(true);
     element_->setRuntimeSeverity(0);
-    element_->setRuntimeVisible(true);
+    applyRuntimeVisibility(true);
     return;
   }
 
   if (!allConnected) {
     element_->setRuntimeConnected(false);
     element_->setRuntimeSeverity(kInvalidSeverity);
-    element_->setRuntimeVisible(true);
+    applyRuntimeVisibility(true);
     return;
   }
 
@@ -365,8 +370,38 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::evaluateState()
   }
   }
 
-  element_->setRuntimeVisible(visible);
+  applyRuntimeVisibility(visible);
   onStateEvaluated();
+}
+
+/* A value that toggles an element's visibility made Qt repaint the display
+ * after every batch of Channel Access events: thousands of status graphics
+ * changing at a few hertz kept the GUI thread busy. Value-driven changes go
+ * to the repaint tick instead, as MEDM redraws them at its 10 Hz update. */
+template <typename ElementType, size_t ChannelCount>
+void GraphicElementRuntimeBase<ElementType, ChannelCount>::applyRuntimeVisibility(
+    bool visible)
+{
+  if (!element_) {
+    return;
+  }
+  const int requested = visible ? 1 : 0;
+  if (deferVisibility_) {
+    if (requested == requestedVisible_) {
+      return;
+    }
+    requestedVisible_ = requested;
+    QPointer<ElementType> element(element_);
+    UpdateCoordinator::instance().deferAction(this, [element, visible]() {
+      if (element) {
+        element->setRuntimeVisible(visible);
+      }
+    });
+    return;
+  }
+  UpdateCoordinator::instance().cancelAction(this);
+  requestedVisible_ = requested;
+  element_->setRuntimeVisible(visible);
 }
 
 template <typename ElementType, size_t ChannelCount>

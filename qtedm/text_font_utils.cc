@@ -5,6 +5,8 @@
 
 #include <QFont>
 #include <QFontMetrics>
+#include <QFontInfo>
+#include <QHash>
 
 #include "legacy_fonts.h"
 
@@ -268,20 +270,10 @@ QFont medmTextMonitorFont(const QString &text, const QSize &availableSize)
    * not necessarily one that fits within the height. This can select
    * a font slightly larger than the widget height.
    */
-  int heightConstraint = availableSize.height();
-
-  /* Adjust specific heights to match desired font selections:
-   * - height 25 should use the same font as height 24
-   * - height 26 should use the same font as height 25 (pre-adjustment)
-   * - height 34 should use the same font as height 33
-   */
-  if (heightConstraint == 25) {
-    heightConstraint = 24;
-  } else if (heightConstraint == 26) {
-    heightConstraint = 25;
-  } else if (heightConstraint == 34) {
-    heightConstraint = 33;
-  }
+  /* The embedded Times and Helvetica fonts carry the X server's ascent and
+   * descent (resources/fonts/README.md), so the search needs no per-height
+   * adjustments to choose MEDM's font. */
+  const int heightConstraint = availableSize.height();
 
   QString sample = text;
   if (sample.trimmed().isEmpty()) {
@@ -448,4 +440,36 @@ QFont medmIndicatorFont(int widgetHeight)
   }
   i = std::clamp(i, 0, nFonts - 1);
   return LegacyFonts::font(aliases[i]);
+}
+
+int medmFontMaxAscent(const QFont &font)
+{
+  static QHash<QString, int> cache;
+  const QString key = font.key();
+  const auto cached = cache.constFind(key);
+  if (cached != cache.constEnd()) {
+    return cached.value();
+  }
+  /* X takes max_bounds over every glyph of the font. The character-cell
+   * fonts give every glyph the whole cell, so theirs is the font ascent;
+   * only the proportional fonts have taller glyphs. Characters the font
+   * lacks are skipped: Qt would measure a fallback font's glyph. */
+  const QFontMetrics metrics(font);
+  int maxAscent = metrics.ascent();
+  if (font.fixedPitch() || QFontInfo(font).fixedPitch()) {
+    cache.insert(key, maxAscent);
+    return maxAscent;
+  }
+  for (int code = 0x21; code <= 0xff; ++code) {
+    if (code >= 0x7f && code < 0xa1) {
+      continue;
+    }
+    const QChar ch(code);
+    if (!metrics.inFont(ch)) {
+      continue;
+    }
+    maxAscent = std::max(maxAscent, -metrics.boundingRect(ch).top());
+  }
+  cache.insert(key, maxAscent);
+  return maxAscent;
 }

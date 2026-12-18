@@ -19,6 +19,7 @@ class DisplayWindow;
 class TextMonitorRuntime : public QObject
 {
   friend class DisplayWindow;
+  friend class TestObserveOnlyControls;
 public:
   explicit TextMonitorRuntime(TextMonitorElement *element);
   ~TextMonitorRuntime() override;

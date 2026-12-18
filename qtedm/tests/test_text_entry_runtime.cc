@@ -2,6 +2,8 @@
 
 #include <cmath>
 
+#include <QMessageBox>
+
 #include <db_access.h>
 
 #include "soft_pv_registry.h"
@@ -18,6 +20,7 @@ private slots:
   void parsesNumericFormats();
   void rejectsInvalidNumericAndSexagesimalInput();
   void parsesShownHexadecimalOfNegativeLong();
+  void refusesFractionalInputForIntegerChannels();
   void wrapsSexagesimalValuesWithCircularControlLimits();
   void parsesEnumLabelsAndNumericRepresentations();
   void sizesAndTruncatesCharArrayInput();
@@ -103,6 +106,45 @@ void TestTextEntryRuntime::parsesShownHexadecimalOfNegativeLong()
   runtime.fieldType_ = DBR_DOUBLE;
   QVERIFY(runtime.parseNumericInput(shown, value));
   QCOMPARE(value, 4294967292.0);
+}
+
+/* MEDM parses a short or long entry with strtoul() and refuses anything
+ * left over; writing "2.9" as a double let the IOC truncate it to 2. */
+void TestTextEntryRuntime::refusesFractionalInputForIntegerChannels()
+{
+  TextEntryElement element;
+  element.setFormat(TextMonitorFormat::kDecimal);
+  TextEntryRuntime runtime(&element);
+  double value = 0.0;
+  for (short type : {static_cast<short>(DBR_SHORT),
+       static_cast<short>(DBR_LONG)}) {
+    runtime.fieldType_ = type;
+    for (const QString &input : {QStringLiteral("2.9"),
+         QStringLiteral("2.0"), QStringLiteral("1e3"),
+         QStringLiteral("abc"), QString()}) {
+      QVERIFY2(!runtime.parseNumericInput(input, value), qPrintable(input));
+    }
+    QVERIFY(runtime.parseNumericInput(QStringLiteral(" -5 "), value));
+    QCOMPARE(value, -5.0);
+    QVERIFY(runtime.parseNumericInput(QStringLiteral("+7"), value));
+    QCOMPARE(value, 7.0);
+    QVERIFY(runtime.parseNumericInput(QStringLiteral("0x10"), value));
+    QCOMPARE(value, 16.0);
+  }
+  /* Sexagesimal formats do not apply to integer channels in MEDM. */
+  element.setFormat(TextMonitorFormat::kSexagesimal);
+  runtime.fieldType_ = DBR_LONG;
+  QVERIFY(!runtime.parseNumericInput(QStringLiteral("1:30"), value));
+  QVERIFY(runtime.parseNumericInput(QStringLiteral("12"), value));
+  QCOMPARE(value, 12.0);
+  /* Floating-point channels still take fractions. */
+  element.setFormat(TextMonitorFormat::kDecimal);
+  runtime.fieldType_ = DBR_DOUBLE;
+  QVERIFY(runtime.parseNumericInput(QStringLiteral("2.9"), value));
+  QCOMPARE(value, 2.9);
+  runtime.fieldType_ = DBR_FLOAT;
+  QVERIFY(runtime.parseNumericInput(QStringLiteral("2.9"), value));
+  QCOMPARE(value, 2.9);
 }
 
 void TestTextEntryRuntime::rejectsInvalidNumericAndSexagesimalInput()
@@ -222,9 +264,12 @@ void TestTextEntryRuntime::rejectsWritesUntilConnectedAndWritable()
   QCOMPARE(snapshot.value, 1.0);
 
   runtime.lastWriteAccess_ = true;
+  QVERIFY(element.findChildren<QMessageBox *>().isEmpty());
   runtime.handleActivation(QStringLiteral("invalid"));
   QVERIFY(soft.infoSnapshot(channel, snapshot));
   QCOMPARE(snapshot.value, 1.0);
+  /* The refusal is shown to the operator, as MEDM's warning is. */
+  QCOMPARE(element.findChildren<QMessageBox *>().size(), 1);
   runtime.handleActivation(QStringLiteral("2.5"));
   QVERIFY(soft.infoSnapshot(channel, snapshot));
   QCOMPARE(snapshot.value, 2.5);

@@ -310,13 +310,16 @@ void TextMonitorRuntime::updateElementDisplay()
     }
     break;
   case ValueKind::kEnum:
+    /* As MEDM's text update: a channel with states shows its state's
+     * string even when that string is empty, and nothing for a value
+     * outside its states. Only a channel with no states (or none received
+     * yet) shows the number. */
     if (!enumStrings_.isEmpty()) {
       int index = static_cast<int>(lastEnumValue_);
       if (index >= 0 && index < enumStrings_.size()) {
         displayText = enumStrings_.at(index);
       }
-    }
-    if (displayText.isEmpty() && hasNumericValue_) {
+    } else if (hasNumericValue_) {
       displayText = formatNumeric(lastNumericValue_, resolvedPrecision());
     }
     break;

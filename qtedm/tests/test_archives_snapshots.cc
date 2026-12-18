@@ -110,6 +110,7 @@ private slots:
   void archiveLiveDisconnectLeavesGaps();
   void archiveLiveValueAheadOfClockIsShown();
   void archiveHistoryWithoutLiveChannelLeavesGaps();
+  void stripChartPlotsEnumPenAcrossItsStates();
   void archiveHistoryPreservesTimestampGaps();
   void archiveHistoryRendersConnectedLine();
   void snapshotDefaultExtensionIsAppended();
@@ -465,6 +466,41 @@ void TestArchivesSnapshots::archiveLiveValueAheadOfClockIsShown()
 
   chart.appendSampleColumn();
   QCOMPARE(chart.sampleValue(0, chart.sampleCount() - 1), 7.0);
+}
+
+/* MEDM's strip chart plots an enum pen's state index between 0 and its
+ * last state; QtEDM refused the pen and left it out of the chart. */
+void TestArchivesSnapshots::stripChartPlotsEnumPenAcrossItsStates()
+{
+  StripChartElement chart;
+  chart.resize(320, 160);
+  chart.setExecuteMode(true);
+  chart.setChannel(0, QStringLiteral("TEST:ENUM"));
+  StripChartRuntime runtime(&chart);
+  runtime.started_ = true;
+  runtime.pens_[0].channelName = QStringLiteral("TEST:ENUM");
+
+  SharedChannelData data;
+  data.connected = true;
+  data.canRead = true;
+  data.nativeFieldType = DBR_ENUM;
+  data.nativeElementCount = 1;
+  runtime.handleConnectionEvent(0, true, data);
+  QTRY_VERIFY(chart.pens_[0].runtimeConnected);
+
+  data.hasControlInfo = true;
+  data.enumStrings = QStringList{QStringLiteral("Off"), QStringLiteral("Standby"),
+      QStringLiteral("On")};
+  data.displayLow = 0.0;
+  data.displayHigh = 2.0;
+  runtime.handleValueEvent(0, data);
+  QTRY_COMPARE(chart.pens_[0].runtimeHigh, 2.0);
+  QCOMPARE(chart.pens_[0].runtimeLow, 0.0);
+
+  /* A string channel still cannot be plotted. */
+  data.nativeFieldType = DBR_STRING;
+  runtime.handleConnectionEvent(0, true, data);
+  QTRY_VERIFY(!chart.pens_[0].runtimeConnected);
 }
 
 /* History that arrives while the live channel is gone, or before it ever

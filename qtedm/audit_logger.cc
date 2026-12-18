@@ -7,6 +7,8 @@
 
 #include "audit_logger.h"
 
+#include <chrono>
+
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
@@ -37,6 +39,7 @@ AuditLogger::AuditLogger()
 AuditLogger::~AuditLogger()
 {
   shutdown();
+  stopWriter();
 }
 
 void AuditLogger::initialize(bool enabled)
@@ -56,11 +59,98 @@ void AuditLogger::initialize(bool enabled)
 
 void AuditLogger::shutdown()
 {
+  if (!waitForWrites()) {
+    qWarning() << "AuditLogger: log directory did not accept queued records"
+               << "within 5 s; closing without them.";
+    return;
+  }
   QMutexLocker lock(&mutex_);
   if (logFile_ && logFile_->isOpen()) {
     logFile_->close();
   }
   logFile_.reset();
+}
+
+bool AuditLogger::waitForWrites(int timeoutMs)
+{
+  std::unique_lock<std::mutex> lock(queueMutex_);
+  return idleCondition_.wait_for(lock, std::chrono::milliseconds(timeoutMs),
+      [this]() { return queue_.empty() && !writerBusy_; });
+}
+
+void AuditLogger::stopWriter()
+{
+  const bool drained = waitForWrites(2000);
+  {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    stopWriter_ = true;
+  }
+  queueCondition_.notify_all();
+  if (!writer_.joinable()) {
+    return;
+  }
+  if (drained) {
+    writer_.join();
+  } else {
+    /* A hung log directory must not hang the exit. */
+    writer_.detach();
+  }
+}
+
+void AuditLogger::enqueueRecord(QString record)
+{
+  {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    if (stopWriter_) {
+      return;
+    }
+    if (queue_.size() >= kMaximumQueuedRecords) {
+      ++droppedRecords_;
+      return;
+    }
+    if (droppedRecords_ > 0) {
+      queue_.push_back(QStringLiteral(
+          "# %1 records dropped: the log directory was too slow\n")
+          .arg(droppedRecords_));
+      droppedRecords_ = 0;
+    }
+    queue_.push_back(std::move(record));
+    if (!writer_.joinable()) {
+      writer_ = std::thread([this]() { writerLoop(); });
+    }
+  }
+  queueCondition_.notify_one();
+}
+
+void AuditLogger::writerLoop()
+{
+  std::unique_lock<std::mutex> lock(queueMutex_);
+  for (;;) {
+    queueCondition_.wait(lock,
+        [this]() { return stopWriter_ || !queue_.empty(); });
+    if (queue_.empty()) {
+      return;
+    }
+    /* Everything queued goes out in one write and one flush. */
+    QString batch;
+    while (!queue_.empty()) {
+      batch += queue_.front();
+      queue_.pop_front();
+    }
+    writerBusy_ = true;
+    lock.unlock();
+    {
+      QMutexLocker fileLock(&mutex_);
+      if (enabled_ && ensureLogFileOpen()) {
+        writeLogText(batch, "record");
+      }
+    }
+    lock.lock();
+    writerBusy_ = false;
+    if (queue_.empty()) {
+      idleCondition_.notify_all();
+    }
+  }
 }
 
 QString AuditLogger::getLogDirectory() const
@@ -174,13 +264,7 @@ void AuditLogger::logPut(const QString &pvName,
                          const QString &widgetType,
                          const QString &displayFile)
 {
-  QMutexLocker lock(&mutex_);
-
   if (!enabled_ || !initialized_) {
-    return;
-  }
-
-  if (!ensureLogFileOpen()) {
     return;
   }
 
@@ -196,7 +280,7 @@ void AuditLogger::logPut(const QString &pvName,
          << encodeLogField(value) << "|"
          << encodeLogField(display) << "\n";
   stream.flush();
-  writeLogText(record, "record");
+  enqueueRecord(std::move(record));
 }
 
 QString AuditLogger::encodeLogField(const QString &value)

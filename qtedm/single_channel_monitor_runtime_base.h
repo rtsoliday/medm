@@ -40,7 +40,9 @@ protected:
   bool hasConfiguredVisibilityChannels() const;
   bool allVisibilityChannelsConnected() const;
   bool evaluateVisibility();
-  void updateRuntimeVisibility();
+  /* A change caused by a value (FROMVALUE) waits for the repaint tick,
+   * as in GraphicElementRuntimeBase::applyRuntimeVisibility(). */
+  void updateRuntimeVisibility(bool fromValue = false);
 
   template <typename Func>
   void invokeOnElement(Func &&func);
@@ -55,6 +57,8 @@ protected:
   short lastSeverity_ = 3;
   bool hasControlInfo_ = false;
   bool initialUpdateTracked_ = false;
+  /* The visibility last requested, applied or pending: -1 when unknown. */
+  int requestedVisible_ = -1;
 
   struct VisibilityChannelRuntime
   {

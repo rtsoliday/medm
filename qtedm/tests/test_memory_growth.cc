@@ -118,6 +118,8 @@ void TestMemoryGrowth::caInboxPreservesBurstsAndBoundsOverflow()
   for (int index = 0; index < 20; ++index) {
     QCOMPARE(observed.at(index), double(index));
   }
+  /* The two invalid payloads are real discards. */
+  QCOMPARE(manager.droppedCallbackEvents_, quint64(2));
   /* Multiple producers cannot create more than one pending Qt drain or
    * exceed the fixed FIFO capacity while the UI isn't processing events. */
   std::thread first([&]() {
@@ -130,7 +132,10 @@ void TestMemoryGrowth::caInboxPreservesBurstsAndBoundsOverflow()
   second.join();
   QCOMPARE(manager.callbackEvents_.size(), size_t(4096));
   QVERIFY(manager.callbackDrainScheduled_);
-  QVERIFY(manager.droppedCallbackEvents_ > 0);
+  /* The channel keeps its newest value: older ones were coalesced, which
+   * is not reported as a loss. */
+  QVERIFY(manager.coalescedCallbackEvents_ > 0);
+  QCOMPARE(manager.droppedCallbackEvents_, quint64(2));
   enqueue(123456);
   QTRY_VERIFY(manager.callbackEvents_.empty());
   QCOMPARE(channel.cachedData.numericValue, 123456.0);
@@ -150,11 +155,13 @@ void TestMemoryGrowth::caInboxBoundsBytesAndDropsClosedChannels()
     manager.queueCallbackEvent(event, payload.constData(), payload.size());
   }
   QVERIFY(manager.callbackBytes_ <= size_t(128 * 1024 * 1024));
-  QVERIFY(manager.droppedCallbackEvents_ > 0);
+  QVERIFY(manager.coalescedCallbackEvents_ > 0);
+  QCOMPARE(manager.droppedCallbackEvents_, quint64(0));
   const size_t sizeBefore = manager.callbackEvents_.size();
   /* A bogus byte count must be rejected before copying its data pointer. */
   manager.queueCallbackEvent(event, payload.constData(), 65 * 1024 * 1024);
   QCOMPARE(manager.callbackEvents_.size(), sizeBefore);
+  QCOMPARE(manager.droppedCallbackEvents_, quint64(1));
   manager.removeCallbackChannel(1);
   QVERIFY(manager.callbackEvents_.empty());
   QCOMPARE(manager.callbackBytes_, size_t(0));

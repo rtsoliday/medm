@@ -8,6 +8,7 @@
 
 #include <QByteArray>
 #include <QDebug>
+#include <QMessageBox>
 
 #include <cvtFast.h>
 #include <db_access.h>
@@ -22,6 +23,26 @@
 #include "text_format_utils.h"
 
 namespace {
+
+/* MEDM tells the operator when it refuses an entry (its "Invalid value"
+ * warning); a refusal that only reached stderr looked like a lost write.
+ * The box is not modal, so updates keep running behind it. */
+void showInvalidValueWarning(QWidget *anchor, const QString &channel,
+    const QString &text)
+{
+  QWidget *parent = anchor ? anchor->window() : nullptr;
+  auto *box = new QMessageBox(parent);
+  box->setAttribute(Qt::WA_DeleteOnClose);
+  box->setIcon(QMessageBox::Warning);
+  box->setWindowTitle(QStringLiteral("Invalid Value"));
+  box->setTextFormat(Qt::PlainText);
+  box->setText(QStringLiteral("Invalid value:\n  Name: %1\n  Value: \"%2\"")
+      .arg(channel, text));
+  box->setStandardButtons(QMessageBox::Ok);
+  box->setModal(false);
+  box->show();
+}
+
 using RuntimeUtils::kInvalidSeverity;
 using RuntimeUtils::isNumericFieldType;
 using TextFormatUtils::formatHex;
@@ -410,6 +431,7 @@ void TextEntryRuntime::handleActivation(const QString &text)
       if (!parseCharArrayInput(rawText, bytes)) {
         qWarning() << "Text Entry char array parse failed for" << channelName_
                    << "value" << rawText;
+        showInvalidValueWarning(element_, channelName_, rawText);
         return;
       }
       if (!PvChannelManager::instance().putCharArrayValue(channelName_,
@@ -425,6 +447,7 @@ void TextEntryRuntime::handleActivation(const QString &text)
       if (!parseNumericInput(trimmed, numeric)) {
         qWarning() << "Text Entry numeric parse failed for" << channelName_
                    << "value" << trimmed;
+        showInvalidValueWarning(element_, channelName_, trimmed);
         return;
       }
       if (!PvChannelManager::instance().putValue(channelName_, numeric, false)) {
@@ -442,6 +465,7 @@ void TextEntryRuntime::handleActivation(const QString &text)
     if (!parseEnumInput(trimmed, enumValue)) {
       qWarning() << "Text Entry enum parse failed for" << channelName_
                  << "value" << trimmed;
+      showInvalidValueWarning(element_, channelName_, trimmed);
       return;
     }
     if (!PvChannelManager::instance().putValue(channelName_,
@@ -461,6 +485,7 @@ void TextEntryRuntime::handleActivation(const QString &text)
     if (!parseNumericInput(trimmed, numeric)) {
       qWarning() << "Text Entry numeric parse failed for" << channelName_
                  << "value" << trimmed;
+      showInvalidValueWarning(element_, channelName_, trimmed);
       return;
     }
     if (!PvChannelManager::instance().putValue(channelName_, numeric, false)) {
@@ -616,6 +641,26 @@ bool TextEntryRuntime::parseNumericInput(const QString &text,
 
   bool ok = false;
   auto format = element_ ? element_->format() : TextMonitorFormat::kDecimal;
+
+  /* As MEDM's text entry, a short or long channel takes only a whole
+   * number (or 0x hexadecimal) in every format but hexadecimal and octal:
+   * "2.9" is refused instead of written and truncated to 2 by the IOC. */
+  if ((fieldType_ == DBR_SHORT || fieldType_ == DBR_LONG)
+      && format != TextMonitorFormat::kHexadecimal
+      && format != TextMonitorFormat::kOctal) {
+    if (trimmed.size() > 2
+        && trimmed.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive)) {
+      value = TextFormatUtils::integerInputValue(
+          trimmed.mid(2).toLongLong(&ok, 16), true);
+      return ok;
+    }
+    const qlonglong integer = trimmed.toLongLong(&ok, 10);
+    if (!ok) {
+      return false;
+    }
+    value = TextFormatUtils::integerInputValue(integer, true);
+    return true;
+  }
 
   switch (format) {
   case TextMonitorFormat::kHexadecimal:

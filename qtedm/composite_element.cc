@@ -1188,9 +1188,10 @@ bool CompositeElement::eventFilter(QObject *watched, QEvent *event)
   }
 
   if (!childStackingOrderInternallyUpdating_) {
+    /* Showing or hiding a child (visibility rules, connections) changes
+     * neither the sibling order nor the layer a child is sorted into, so
+     * it no longer schedules a restack of every child. */
     switch (event->type()) {
-    case QEvent::ShowToParent:
-    case QEvent::HideToParent:
     case QEvent::ParentChange:
     case QEvent::ZOrderChange:
       scheduleChildStackingRefresh();

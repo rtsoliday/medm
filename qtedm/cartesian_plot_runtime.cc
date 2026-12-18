@@ -266,6 +266,7 @@ void CartesianPlotRuntime::start()
     trace.scalarPoints.clear();
     trace.xScalarValues.clear();
     trace.yScalarValues.clear();
+    trace.yScalarTimes.clear();
     trace.xVector.clear();
     trace.yVector.clear();
     trace.vectorPoints.clear();
@@ -348,6 +349,7 @@ void CartesianPlotRuntime::resetState()
     trace.scalarPoints.clear();
     trace.xScalarValues.clear();
     trace.yScalarValues.clear();
+    trace.yScalarTimes.clear();
     trace.xVector.clear();
     trace.yVector.clear();
     trace.vectorPoints.clear();
@@ -1025,10 +1027,12 @@ void CartesianPlotRuntime::resizeScalarHistory(TraceState &trace)
     const int capacity = effectiveCapacity();
     if (capacity <= 0) {
       trace.yScalarValues.clear();
+      trace.yScalarTimes.clear();
       break;
     }
     if (trace.yScalarValues.size() > capacity) {
       trace.yScalarValues.resize(capacity);
+      trace.yScalarTimes.resize(capacity);
     }
     break;
   }
@@ -1065,6 +1069,7 @@ void CartesianPlotRuntime::clearTraceData(int index, bool notifyElement)
   trace.scalarPoints.clear();
   trace.xScalarValues.clear();
   trace.yScalarValues.clear();
+  trace.yScalarTimes.clear();
   trace.vectorPoints.clear();
   trace.pendingTrigger = false;
   trace.initialSnapshotPending = true;
@@ -1208,8 +1213,10 @@ void CartesianPlotRuntime::appendYScalarPoint(TraceState &trace)
   }
   if (eraseOldest_ && trace.yScalarValues.size() >= capacity) {
     trace.yScalarValues.removeFirst();
+    trace.yScalarTimes.removeFirst();
   }
   trace.yScalarValues.append(trace.lastYScalar);
+  trace.yScalarTimes.append(trace.lastYTimestampMs / 1000.0);
 }
 
 void CartesianPlotRuntime::rebuildVectorPoints(TraceState &trace)
@@ -1301,8 +1308,14 @@ QVector<QPointF> CartesianPlotRuntime::buildYScalarPoints(
 {
   QVector<QPointF> points;
   points.reserve(trace.yScalarValues.size());
+  /* As MEDM does, a time X axis places each sample at its timestamp; the
+   * sample index read as a time showed dates in 1970. */
+  const bool timeAxis = element_
+      && element_->axisStyle(0) == CartesianPlotAxisStyle::kTime
+      && trace.yScalarTimes.size() == trace.yScalarValues.size();
   for (int i = 0; i < trace.yScalarValues.size(); ++i) {
-    points.append(QPointF(i, trace.yScalarValues.at(i)));
+    points.append(QPointF(timeAxis ? trace.yScalarTimes.at(i) : i,
+        trace.yScalarValues.at(i)));
   }
   return points;
 }

@@ -22,6 +22,7 @@
 #include "soft_pv_registry.h"
 #include "startup_timing.h"
 #include "statistics_tracker.h"
+#include "update_coordinator.h"
 
 namespace {
 using RuntimeUtils::kInvalidSeverity;
@@ -47,6 +48,7 @@ template <typename ElementType>
 SingleChannelMonitorRuntimeBase<ElementType>::~SingleChannelMonitorRuntimeBase()
 {
   stop();
+  UpdateCoordinator::instance().cancelAction(this);
 }
 
 template <typename ElementType>
@@ -150,12 +152,30 @@ bool SingleChannelMonitorRuntimeBase<ElementType>::evaluateVisibility()
 }
 
 template <typename ElementType>
-void SingleChannelMonitorRuntimeBase<ElementType>::updateRuntimeVisibility()
+void SingleChannelMonitorRuntimeBase<ElementType>::updateRuntimeVisibility(
+    bool fromValue)
 {
   if constexpr (!ElementTraits::HasVisibilityInterface<ElementType>::value) {
+    Q_UNUSED(fromValue);
     return;
   } else {
     const bool visible = evaluateVisibility();
+    const int requested = visible ? 1 : 0;
+    if (fromValue) {
+      if (requested == requestedVisible_) {
+        return;
+      }
+      requestedVisible_ = requested;
+      QPointer<ElementType> element = element_;
+      UpdateCoordinator::instance().deferAction(this, [element, visible]() {
+        if (element) {
+          element->setRuntimeVisible(visible);
+        }
+      });
+      return;
+    }
+    UpdateCoordinator::instance().cancelAction(this);
+    requestedVisible_ = requested;
     invokeOnElement([visible](ElementType *element) {
       element->setRuntimeVisible(visible);
     });
@@ -264,7 +284,7 @@ void SingleChannelMonitorRuntimeBase<ElementType>::start()
             auto &channelRef = visibilityChannels_[static_cast<std::size_t>(idx)];
             channelRef.hasValue = data.hasValue;
             channelRef.value = data.numericValue;
-            updateRuntimeVisibility();
+            updateRuntimeVisibility(true);
           },
           [this, idx](bool channelConnected, const SharedChannelData &) {
             auto &channelRef = visibilityChannels_[static_cast<std::size_t>(idx)];
@@ -321,6 +341,8 @@ void SingleChannelMonitorRuntimeBase<ElementType>::resetRuntimeState()
     }
   }
 
+  UpdateCoordinator::instance().cancelAction(this);
+  requestedVisible_ = 1;
   invokeOnElement([](ElementType *element) {
     element->clearRuntimeState();
     element->setRuntimeConnected(false);
@@ -368,6 +390,8 @@ void SingleChannelMonitorRuntimeBase<ElementType>::handleChannelConnection(
     }
     hasLastValue_ = false;
     hasControlInfo_ = false;
+    UpdateCoordinator::instance().cancelAction(this);
+    requestedVisible_ = 1;
     invokeOnElement([](ElementType *element) {
       element->setRuntimeConnected(false);
       element->setRuntimeSeverity(kInvalidSeverity);
@@ -451,7 +475,7 @@ void SingleChannelMonitorRuntimeBase<ElementType>::handleChannelData(const Share
     }
   }
 
-  updateRuntimeVisibility();
+  updateRuntimeVisibility(true);
 }
 
 // Explicit template instantiations

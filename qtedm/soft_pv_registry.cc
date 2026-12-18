@@ -11,7 +11,8 @@
 namespace {
 
 constexpr qint64 kRealtimeNotifyIntervalMs = 100;
-constexpr qint64 kPassiveNotifyIntervalMs = 200;
+/* MEDM redraws changed monitors at 10 Hz. */
+constexpr qint64 kPassiveNotifyIntervalMs = 100;
 
 QString normalizedSoftPvName(const QString &value)
 {

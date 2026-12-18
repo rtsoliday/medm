@@ -929,6 +929,9 @@ void PropertyRuleRuntime::handleValue(RuleState *state, int inputIndex,
   state->values[slot] = valid ? value : 0.0;
   state->hasValue[slot] = valid;
   state->pending = true;
+  if (!evaluationTimer_.isActive()) {
+    evaluationTimer_.start();
+  }
 }
 
 void PropertyRuleRuntime::handleConnection(RuleState *state, int inputIndex,
@@ -947,6 +950,9 @@ void PropertyRuleRuntime::handleConnection(RuleState *state, int inputIndex,
     applyDisconnected(state);
   } else {
     state->pending = true;
+    if (!evaluationTimer_.isActive()) {
+      evaluationTimer_.start();
+    }
   }
 }
 
@@ -975,11 +981,23 @@ void PropertyRuleRuntime::processPendingRules()
     }
     evaluateRule(state.get(), nowMs);
   }
+  /* The timer runs only while a rule waits for its rate limit: at 100 Hz
+   * with nothing to do it kept an idle display busy. A new value or a
+   * connection starts it again. */
+  const bool anyPending = std::any_of(states_.cbegin(), states_.cend(),
+      [](const auto &state) { return state->pending; });
+  if (!anyPending) {
+    evaluationTimer_.stop();
+  }
 }
 
 void PropertyRuleRuntime::evaluateRule(RuleState *state, qint64 nowMs)
 {
-  if (!state || !state->postfixValid) {
+  if (!state) {
+    return;
+  }
+  if (!state->postfixValid) {
+    state->pending = false;
     return;
   }
   std::array<double, RuntimeUtils::kCalcInputCount> args{};

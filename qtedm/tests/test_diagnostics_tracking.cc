@@ -1,7 +1,9 @@
 #include <QtTest/QtTest>
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QSemaphore>
 #include <QTemporaryDir>
 
 #include "audit_logger.h"
@@ -16,6 +18,8 @@ struct AuditWriteState
   QByteArray bytes;
   int attempts = 0;
   bool closed = false;
+  /* When set, each write waits for a release, as on a hung NFS home. */
+  QSemaphore *gate = nullptr;
 };
 
 class AuditWriteDevice : public QIODevice
@@ -39,6 +43,9 @@ protected:
 
   qint64 writeData(const char *data, qint64 size) override
   {
+    if (state_->gate) {
+      state_->gate->acquire();
+    }
     ++state_->attempts;
     if (fail_) {
       setErrorString(QStringLiteral("simulated audit write failure"));
@@ -68,6 +75,7 @@ private slots:
   void auditLogWriteFailuresDisableSession_data();
   void auditLogWriteFailuresDisableSession();
   void auditLogWritesThroughDeviceAndKeepsSessionEnabled();
+  void auditLogDoesNotWaitForSlowDevice();
   void memoryTrackerParsesConfigurationAndWritesCsv();
 };
 
@@ -171,6 +179,8 @@ void TestDiagnosticsTracking::auditLogWriteFailuresDisableSession()
   } else {
     logger.logPut(QStringLiteral("audit:test:value"),
         QStringLiteral("7"), QStringLiteral("TextEntry"));
+    /* Records are written by the logger's own thread. */
+    QVERIFY(logger.waitForWrites());
   }
   QVERIFY(state.attempts > 0);
   QVERIFY(state.closed);
@@ -180,6 +190,7 @@ void TestDiagnosticsTracking::auditLogWriteFailuresDisableSession()
   const int attemptsAfterFailure = state.attempts;
   logger.logPut(QStringLiteral("audit:test:later"),
       QStringLiteral("8"), QStringLiteral("TextEntry"));
+  QVERIFY(logger.waitForWrites());
   QCOMPARE(state.attempts, attemptsAfterFailure);
   QVERIFY(!logger.logFile_);
 }
@@ -195,6 +206,7 @@ void TestDiagnosticsTracking::auditLogWritesThroughDeviceAndKeepsSessionEnabled(
   logger.logPut(QStringLiteral("audit:test:value"),
       QStringLiteral("a|b\nc"), QStringLiteral("TextEntry"),
       QStringLiteral("coverage.adl"));
+  QVERIFY(logger.waitForWrites());
   QVERIFY(state.bytes.startsWith("# QtEDM Audit Log\n"));
   QVERIFY(state.bytes.contains(
       "|TextEntry|audit:test:value|a\\|b\\nc|coverage.adl\n"));
@@ -203,6 +215,36 @@ void TestDiagnosticsTracking::auditLogWritesThroughDeviceAndKeepsSessionEnabled(
   QVERIFY(!state.closed);
   logger.shutdown();
   QVERIFY(state.closed);
+}
+
+/* Control writes are logged on the GUI thread. A log directory that stops
+ * answering (a hung NFS home) must not stall them: the records wait for
+ * the logger's own thread and all reach the file once it answers. */
+void TestDiagnosticsTracking::auditLogDoesNotWaitForSlowDevice()
+{
+  AuditWriteState state;
+  QSemaphore gate;
+  state.gate = &gate;
+  AuditLogger logger;
+  logger.initialized_ = true;
+  logger.logFile_ = std::make_unique<AuditWriteDevice>(&state, false);
+
+  QElapsedTimer timer;
+  timer.start();
+  for (int i = 0; i < 100; ++i) {
+    logger.logPut(QStringLiteral("audit:test:slow"), QString::number(i),
+        QStringLiteral("Slider"));
+  }
+  QVERIFY2(timer.elapsed() < 1000, qPrintable(QString::number(
+      timer.elapsed())));
+  QVERIFY(!logger.waitForWrites(50));
+
+  gate.release(1000000);
+  QVERIFY(logger.waitForWrites());
+  QCOMPARE(state.bytes.count("|Slider|audit:test:slow|"), 100);
+  QVERIFY(state.bytes.contains("|audit:test:slow|99|-\n"));
+  QVERIFY(logger.isEnabled());
+  logger.shutdown();
 }
 
 void TestDiagnosticsTracking::memoryTrackerParsesConfigurationAndWritesCsv()

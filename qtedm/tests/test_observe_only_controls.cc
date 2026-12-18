@@ -87,6 +87,7 @@
 #include "text_font_utils.h"
 #include "text_format_utils.h"
 #include "text_monitor_element.h"
+#include "text_monitor_runtime.h"
 #include "wave_table_element.h"
 #include "wave_table_runtime.h"
 #include "waterfall_plot_element.h"
@@ -139,6 +140,9 @@ private slots:
   void textEntryUsesMotifShadows();
   void cartesianPlotBlanksUntilAuxiliaryChannelsConnect();
   void cartesianPlotDrawsPvaChannelWithoutMetadata();
+  void cartesianPlotPlacesYScalarSamplesAtTheirTimeOnTimeAxis();
+  void textMonitorShowsEmptyEnumStateBlank();
+  void zeroLengthLinesDrawNothing();
   void relatedDisplayLabelPadding();
   void relatedDisplayLabelsClipToCells_data();
   void relatedDisplayLabelsClipToCells();
@@ -1916,6 +1920,112 @@ void TestObserveOnlyControls::cartesianPlotBlanksUntilAuxiliaryChannelsConnect()
   runtime.stop();
 }
 
+/* An ADL polyline whose points coincide draws nothing in MEDM (a
+ * butt-capped X line of zero length). QtEDM drew a stray dot, as under
+ * MpsMain's "MPS READY". A real line still draws. */
+void TestObserveOnlyControls::zeroLengthLinesDrawNothing()
+{
+  QWidget parent;
+  parent.resize(40, 40);
+  QPalette palette = parent.palette();
+  palette.setColor(QPalette::Window, Qt::white);
+  parent.setPalette(palette);
+  parent.setAutoFillBackground(true);
+  const auto darkPixels = [&parent]() {
+    const QImage image = parent.grab().toImage();
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+      for (int x = 0; x < image.width(); ++x) {
+        if (qGray(image.pixel(x, y)) < 128) {
+          ++count;
+        }
+      }
+    }
+    return count;
+  };
+
+  auto *line = new LineElement(&parent);
+  line->setForegroundColor(Qt::black);
+  line->setAbsolutePoints({QPoint(10, 10), QPoint(10, 10)});
+  auto *polyline = new PolylineElement(&parent);
+  polyline->setForegroundColor(Qt::black);
+  polyline->setAbsolutePoints({QPoint(20, 20), QPoint(20, 20),
+      QPoint(20, 20)});
+  QCOMPARE(darkPixels(), 0);
+
+  line->setAbsolutePoints({QPoint(5, 30), QPoint(15, 30)});
+  QVERIFY(darkPixels() > 0);
+}
+
+/* MEDM's text update shows an enum state's string even when it is empty
+ * (as with a ZNAM and ONAM left blank) and nothing for a value outside the
+ * states. QtEDM showed the number instead. A channel with no state strings
+ * still shows the number. */
+void TestObserveOnlyControls::textMonitorShowsEmptyEnumStateBlank()
+{
+  TextMonitorElement element;
+  element.setExecuteMode(true);
+  TextMonitorRuntime runtime(&element);
+  runtime.connected_ = true;
+  runtime.valueKind_ = TextMonitorRuntime::ValueKind::kEnum;
+  runtime.hasNumericValue_ = true;
+  runtime.lastEnumValue_ = 1;
+  runtime.lastNumericValue_ = 1.0;
+
+  runtime.enumStrings_ = QStringList{QStringLiteral("Off"),
+      QStringLiteral("On")};
+  runtime.updateElementDisplay();
+  QCOMPARE(element.text(), QStringLiteral("On"));
+
+  runtime.enumStrings_ = QStringList{QString(), QString()};
+  runtime.updateElementDisplay();
+  QCOMPARE(element.text(), QString());
+
+  runtime.enumStrings_ = QStringList{QStringLiteral("Off"),
+      QStringLiteral("On")};
+  runtime.lastEnumValue_ = 5;
+  runtime.lastNumericValue_ = 5.0;
+  runtime.updateElementDisplay();
+  QCOMPARE(element.text(), QString());
+
+  runtime.enumStrings_.clear();
+  runtime.updateElementDisplay();
+  QCOMPARE(element.text(), QStringLiteral("5"));
+
+  /* Text from a channel is never read as markup. */
+  QCOMPARE(element.textFormat(), Qt::PlainText);
+}
+
+/* MEDM plots a Y-only scalar trace against each sample's timestamp when
+ * the X axis is a time axis. The sample index read as a time showed dates
+ * in January 1970. */
+void TestObserveOnlyControls::
+    cartesianPlotPlacesYScalarSamplesAtTheirTimeOnTimeAxis()
+{
+  CartesianPlotElement plot;
+  plot.setTraceYChannel(0, QStringLiteral("__test:plot_time_axis"));
+  CartesianPlotRuntime runtime(&plot);
+  runtime.configuredCount_ = 10;
+  CartesianPlotRuntime::TraceState &trace = runtime.traces_[0];
+  const qint64 firstMs = 1797545840000LL;
+  for (int i = 0; i < 3; ++i) {
+    trace.lastYScalar = 10.0 + i;
+    trace.lastYTimestampMs = firstMs + 500LL * i;
+    runtime.appendYScalarPoint(trace);
+  }
+
+  QVector<QPointF> points = runtime.buildYScalarPoints(trace);
+  QCOMPARE(points.size(), 3);
+  QCOMPARE(points.at(0), QPointF(0.0, 10.0));
+  QCOMPARE(points.at(2), QPointF(2.0, 12.0));
+
+  plot.setAxisStyle(0, CartesianPlotAxisStyle::kTime);
+  points = runtime.buildYScalarPoints(trace);
+  QCOMPARE(points.size(), 3);
+  QCOMPARE(points.at(0), QPointF(firstMs / 1000.0, 10.0));
+  QCOMPARE(points.at(2), QPointF((firstMs + 1000) / 1000.0, 12.0));
+}
+
 /* A pva:// channel sends its display limits and precision with its value,
  * and a server may send neither, as for an NTScalar without display
  * metadata. Its first value must make the plot ready, autoscaling the
@@ -2125,6 +2235,7 @@ void TestObserveOnlyControls::observeOnlyBlocksEverySoftPvWriteKind()
   QVERIFY(soft.infoSnapshot(arrayName, snapshot));
   QCOMPARE(snapshot.arrayValues, QVector<double>({3.0, 4.0}));
 
+  QVERIFY(AuditLogger::instance().waitForWrites());
   const QDir auditDir(auditDirectory.path());
   const QStringList logs = auditDir.entryList(
       {QStringLiteral("audit_*.log")}, QDir::Files, QDir::Time);
@@ -2575,6 +2686,11 @@ void TestObserveOnlyControls::stepsWaitForChannelValue()
       qPrintable(QString::number(wheelWrites.value(0))));
   wheel.setRuntimeValue(50.0);
   QTest::keyClick(&wheel, Qt::Key_PageUp);
+  QCOMPARE(wheelWrites, QList<double>({60.0}));
+  /* MEDM's wheel switch has no Home or End key: one stray press must not
+   * send the setpoint to its low or high limit. */
+  QTest::keyClick(&wheel, Qt::Key_Home);
+  QTest::keyClick(&wheel, Qt::Key_End);
   QCOMPARE(wheelWrites, QList<double>({60.0}));
 }
 

@@ -78,7 +78,50 @@ To regenerate an embedded font:
    unreliable (the 12x24 font repeats `C252` to `C263`), so Qt draws those
    characters from a fallback font.
 
-3. Create the matching header that exposes a `k<FontName>FontData` array:
+3. For the proportional Adobe fonts, give the container the X server's font
+   ascent and descent. FontForge sizes the strike to the pixel size, so the
+   Helvetica fonts came out at 27 + 7 and Times at 20 + 5, where X reports
+   28 + 7 and 20 + 6 (`xlsfonts -ll`). QtEDM places text one ascent below
+   its top and chooses fonts by ascent plus descent, as MEDM does with the X
+   values, so the smaller numbers drew large Helvetica text a pixel higher
+   than MEDM. Patch the bitmap strike, `hhea` and `OS/2` bytes in place and
+   copy every other table unchanged; the font-unit values round (ascent up,
+   descent down) to the same pixels in FreeType:
+
+   ```sh
+   python3 - <<'EOF'
+   import struct
+   from fontTools.ttLib import TTFont
+   from fontTools.ttLib.tables.DefaultTable import DefaultTable
+   FIX = {  # pixels from X, then font units
+       "adobe-helvetica-24.otb": (28, 7, 815, 200),
+       "adobe-helvetica-bold-24.otb": (28, 7, 815, 200),
+       "adobe-times-18.otb": (20, 6, 790, 230),
+   }
+   def raw(font, tag, data):
+       table = DefaultTable(tag)
+       table.data = bytes(data)
+       font[tag] = table
+   for name, (asc, desc, uasc, udesc) in FIX.items():
+       font = TTFont(name, recalcBBoxes=False, recalcTimestamp=False)
+       eblc = bytearray(font.reader["EBLC"])
+       for i in range(struct.unpack(">I", eblc[4:8])[0]):
+           for off in (16, 28):  # horizontal and vertical line metrics
+               eblc[8 + 48 * i + off] = asc & 0xff
+               eblc[8 + 48 * i + off + 1] = -desc & 0xff
+       raw(font, "EBLC", eblc)
+       hhea = bytearray(font.reader["hhea"])
+       hhea[4:8] = struct.pack(">hh", uasc, -udesc)
+       raw(font, "hhea", hhea)
+       os2 = bytearray(font.reader["OS/2"])
+       os2[68:72] = struct.pack(">hh", uasc, -udesc)
+       os2[74:78] = struct.pack(">HH", uasc, udesc)
+       raw(font, "OS/2", os2)
+       font.save(name)
+   EOF
+   ```
+
+4. Create the matching header that exposes a `k<FontName>FontData` array:
 
    ```sh
    python3 generate_font_header.py \

@@ -84,6 +84,7 @@ private:
   void applyPaletteColors();
   void updateSelectionVisual();
   void updateFontForGeometry();
+  void updateTextMargins();
   QColor defaultForegroundColor() const;
   QColor defaultBackgroundColor() const;
   QColor effectiveForegroundColor() const;

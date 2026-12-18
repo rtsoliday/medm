@@ -101,8 +101,16 @@ protected:
         <= textRect.width();
     painter.setPen(textColor);
     painter.setClipRect(textRect);
-    painter.drawText(textRect,
-        Qt::AlignVCenter | (fits ? Qt::AlignHCenter : Qt::AlignLeft),
+    /* Center vertically with integer division, as Motif does; Qt's own
+     * centering puts a line with an odd spare height a pixel lower. */
+    const QFontMetrics metrics = fontMetrics();
+    const int lineHeight = metrics.ascent() + metrics.descent();
+    const int textTop = textRect.top()
+        + (textRect.height() - lineHeight) / 2;
+    painter.drawText(QRect(textRect.left(), textTop, textRect.width(),
+                         lineHeight),
+        Qt::AlignTop | (fits ? Qt::AlignHCenter : Qt::AlignLeft)
+            | Qt::TextDontClip,
         displayText);
   }
 

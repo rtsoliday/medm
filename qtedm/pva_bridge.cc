@@ -12,8 +12,6 @@
 
 namespace {
 
-constexpr double kConnectTimeoutSeconds = 1.0;
-
 using SharedDoubleVector = epics::pvData::shared_vector<const double>;
 
 struct PvaBridgeChannelImpl
@@ -215,7 +213,8 @@ struct PvaBridgeChannel
 };
 
 PvaBridgeChannel *pvaBridgeCreateChannel(const std::string &rawName,
-    const std::string &pvName, long requestedType, long elementCount)
+    const std::string &pvName, long requestedType, long elementCount,
+    double connectTimeoutSeconds)
 {
   std::unique_ptr<PvaBridgeChannel> channel(new PvaBridgeChannel);
   channel->impl.rawName = rawName;
@@ -237,7 +236,7 @@ PvaBridgeChannel *pvaBridgeCreateChannel(const std::string &rawName,
   providers[0] = "pva";
   channel->impl.pva->pvaProvider = freeze(providers);
 
-  ConnectPVA(channel->impl.pva, kConnectTimeoutSeconds);
+  ConnectPVA(channel->impl.pva, connectTimeoutSeconds);
   GetPVAValues(channel->impl.pva);
   MonitorPVAValues(channel->impl.pva);
 

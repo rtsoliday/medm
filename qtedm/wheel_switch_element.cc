@@ -987,16 +987,9 @@ void WheelSwitchElement::keyPressEvent(QKeyEvent *event)
     stepValue(-valueStep(event->modifiers()) * 10.0, true);
     event->accept();
     return;
-  case Qt::Key_Home:
-    stopRepeating();
-    activateValue(effectiveLowLimit(), true);
-    event->accept();
-    return;
-  case Qt::Key_End:
-    stopRepeating();
-    activateValue(effectiveHighLimit(), true);
-    event->accept();
-    return;
+  /* Home and End wrote the low or high limit: one stray key press on a
+   * focused switch sent the setpoint to the end of its range. MEDM's wheel
+   * switch has no such keys. */
   default:
     break;
   }

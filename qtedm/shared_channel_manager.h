@@ -3,6 +3,7 @@
 #include <atomic>
 #include <mutex>
 #include <deque>
+#include <vector>
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -198,6 +199,11 @@ private:
                        long type, long count);
   void onDeferredValueNotify(quint64 channelInstanceId,
       ChannelDeliveryMode deliveryMode);
+  bool hasValueSubscribers(const SharedChannel *channel,
+      ChannelDeliveryMode deliveryMode) const;
+  void queueDeferredDelivery(quint64 channelInstanceId,
+      ChannelDeliveryMode deliveryMode, qint64 dueMs);
+  void processDeferredDeliveries();
   void onControlInfoReceived(quint64 channelInstanceId, QByteArray eventData,
                              int status, long type);
   void onAccessRightsChanged(quint64 channelInstanceId, bool canRead,
@@ -218,9 +224,15 @@ private:
    * them a newer event of the same channel and kind supersedes. */
   QHash<QPair<quint64, int>, int> queuedPayloadEvents_;
   size_t supersededPayloadEvents_ = 0;
+  /* Queued connection and access-rights events per (channel, kind), so an
+   * overloaded inbox scans only when that channel has older state queued. */
+  QHash<QPair<quint64, int>, int> queuedLifecycleEvents_;
   size_t callbackBytes_ = 0;
   bool callbackDrainScheduled_ = false;
+  /* Events lost without a newer state of the same channel and kind. */
   quint64 droppedCallbackEvents_ = 0;
+  /* Older states replaced by a newer one of the same channel and kind. */
+  quint64 coalescedCallbackEvents_ = 0;
   quint64 reportedDroppedCallbackEvents_ = 0;
   qint64 lastCallbackWarningMs_ = -5000;
   QHash<SharedChannelKey, SharedChannel *> channels_;
@@ -233,6 +245,17 @@ private:
   QElapsedTimer updateRateTimer_;
   bool updateRateTimerStarted_ = false;
   QElapsedTimer deliveryTimer_;
+  /* Rate-limited deliveries share one timer instead of one timer per
+   * channel: a busy display may defer thousands of channels at once. */
+  struct DeferredDelivery
+  {
+    quint64 channelInstanceId = 0;
+    ChannelDeliveryMode deliveryMode = ChannelDeliveryMode::kPassive;
+    qint64 dueMs = 0;
+  };
+  std::vector<DeferredDelivery> deferredDeliveries_;
+  QTimer deferredDeliveryTimer_;
+  qint64 deferredDeliveryDueMs_ = -1;
   bool firstConnectionReported_ = false;
   bool firstValueReported_ = false;
   int totalConnectionsMade_ = 0;

@@ -142,6 +142,7 @@ private:
   void handleChannelConnection(int channelIndex, bool connected);
   void evaluateState();
   bool evaluateCalcExpression(double &result) const;
+  void applyRuntimeVisibility(bool visible);
 
   ElementType *element_ = nullptr;
   std::array<ChannelRuntime, ChannelCount> channels_{};
@@ -151,6 +152,11 @@ private:
   bool layeringNeeded_ = true;
   bool started_ = false;
   bool initialUpdateReported_ = false;
+  /* Set while a value is evaluated: its visibility change waits for the
+   * repaint tick. Connection changes still apply at once. */
+  bool deferVisibility_ = false;
+  /* The visibility last requested, applied or pending: -1 when unknown. */
+  int requestedVisible_ = -1;
 };
 
 template <>

@@ -284,10 +284,15 @@ void paintChoiceButton(QPainter &painter, const QRect &bounds, bool checked,
    * division, which moves a label wider than that area half a pixel right
    * of exact centering. */
   const int margin = shadow + 2;
-  const int textWidth = QFontMetrics(font).horizontalAdvance(text);
+  const QFontMetrics metrics(font);
+  const int textWidth = metrics.horizontalAdvance(text);
   const int textX = x + margin + (w - 2 * margin - textWidth) / 2;
-  painter.drawText(QRect(textX, textArea.y(), textWidth, textArea.height()),
-      Qt::AlignLeft | Qt::AlignVCenter | Qt::TextDontClip, text);
+  /* Vertically the same way. The division truncates toward zero, so an odd
+   * spare height rounds up when the label fits between the margins and down
+   * when it overflows them; Qt's centering always rounds down. */
+  const int lineHeight = metrics.ascent() + metrics.descent();
+  const int textTop = y + margin + (h - 2 * margin - lineHeight) / 2;
+  painter.drawText(QPoint(textX, textTop + metrics.ascent()), text);
   painter.restore();
 }
 

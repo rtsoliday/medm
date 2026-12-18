@@ -42,10 +42,15 @@ private:
   void handleChannelValue(int index, const SharedChannelData &data);
   void evaluateVisibility();
   bool evaluateCalcExpression(double &result) const;
+  void applyRuntimeVisibility(bool visible);
 
   QPointer<CompositeElement> element_;
   std::array<ChannelState, 5> channels_{};
   QByteArray calcPostfix_;
   bool calcValid_ = false;
   bool started_ = false;
+  /* Set while a value is evaluated; see applyRuntimeVisibility(). */
+  bool deferVisibility_ = false;
+  /* The visibility last requested, applied or pending: -1 when unknown. */
+  int requestedVisible_ = -1;
 };

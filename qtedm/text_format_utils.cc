@@ -263,10 +263,13 @@ QString formatOctal(long value)
     digits[index++] = static_cast<char>('0' + digit);
     magnitude = temp;
   }
+  /* As EPICS cvtInt32ToOctalString(), which MEDM uses: a leading 0 marks
+   * the octal digits, after the sign of a negative value. */
   int pos = 0;
   if (negative) {
     buffer[pos++] = '-';
   }
+  buffer[pos++] = '0';
   for (int i = index - 1; i >= 0; --i) {
     buffer[pos++] = digits[i];
   }

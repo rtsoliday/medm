@@ -48,3 +48,9 @@ QFont medmTextFieldFont(int height);
 // Returns the font MEDM gives a Bar: dmGetBestFontWithInfo() over the legacy
 // MEDM font aliases for an eighth of the widget height (medmBar.c).
 QFont medmIndicatorFont(int widgetHeight);
+
+// Returns X's max_bounds.ascent for the font: the font ascent for a
+// character-cell font, else the largest ascent of its Latin-1 glyphs.
+// Motif's XmTextField places its baseline this far below the top of the
+// text area, not the font's ascent. Cached per font.
+int medmFontMaxAscent(const QFont &font);

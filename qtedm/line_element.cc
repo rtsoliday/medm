@@ -104,6 +104,15 @@ void LineElement::paintEvent(QPaintEvent *event)
 {
   Q_UNUSED(event);
 
+  const QPoint startPoint = pointFromRatio(startRatio_);
+  const QPoint endPoint = pointFromRatio(endRatio_);
+  /* MEDM's butt-capped X line of zero length (an ADL polyline whose two
+   * points are the same, as under MpsMain's "MPS READY") draws nothing;
+   * Qt drew a stray dot. The selection outline still shows. */
+  if (startPoint == endPoint && !isSelected()) {
+    return;
+  }
+
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing, false);
 
@@ -112,9 +121,9 @@ void LineElement::paintEvent(QPaintEvent *event)
   painter.setPen(pen);
   painter.setBrush(Qt::NoBrush);
 
-  const QPoint startPoint = pointFromRatio(startRatio_);
-  const QPoint endPoint = pointFromRatio(endRatio_);
-  painter.drawLine(startPoint, endPoint);
+  if (startPoint != endPoint) {
+    painter.drawLine(startPoint, endPoint);
+  }
 
   if (isSelected()) {
     drawSelectionOutline(painter, rect().adjusted(0, 0, -1, -1));

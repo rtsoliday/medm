@@ -135,6 +135,8 @@ private:
 TextElement::TextElement(QWidget *parent)
   : QLabel(parent)
 {
+  /* Display text is shown as typed, as MEDM draws it, never as markup. */
+  setTextFormat(Qt::PlainText);
   setAutoFillBackground(false);
   setAttribute(Qt::WA_NoSystemBackground);
   setWordWrap(false);

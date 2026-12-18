@@ -66,6 +66,8 @@ private:
     QVector<QPointF> scalarPoints;
     QVector<double> xScalarValues;
     QVector<double> yScalarValues;
+    /* Unix seconds of each Y scalar sample: its X on a time axis. */
+    QVector<double> yScalarTimes;
     QVector<double> xVector;
     QVector<double> yVector;
     QVector<QPointF> vectorPoints;

@@ -18,7 +18,11 @@
 #include <QDateTime>
 #include <QStringList>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 class AuditLogger
 {
@@ -62,7 +66,12 @@ public:
   static QString encodeLogField(const QString &value);
   static bool decodeLogRecord(const QString &line, QStringList *fields);
 
-  /* Shutdown and close log file */
+  /* Wait until every queued record has been written. Records are written
+   * by a background thread, so a slow or hung log directory (an NFS home)
+   * cannot stall the control that logged them. Returns false on timeout. */
+  bool waitForWrites(int timeoutMs = 5000);
+
+  /* Write what is queued and close the log file. */
   void shutdown();
 
 private:
@@ -77,16 +86,32 @@ private:
 
   bool ensureLogFileOpen();
   bool writeLogText(const QString &text, const char *section);
+  void enqueueRecord(QString record);
+  void writerLoop();
+  void stopWriter();
   QString getLogFilePath() const;
   QString getLogDirectory() const;
   QString getCurrentUser() const;
 
   std::atomic<bool> enabled_{true};
-  bool initialized_ = false;
+  std::atomic<bool> initialized_{false};
   std::unique_ptr<QIODevice> logFile_;
+  /* Guards logFile_ and the file state; held by the writer during I/O. */
   QMutex mutex_;
   QString currentUser_;
   QDateTime sessionStart_;
+
+  /* Records waiting for the writer thread. queueMutex_ is never held
+   * during I/O, so logging never waits for the disk. */
+  static constexpr std::size_t kMaximumQueuedRecords = 10000;
+  std::mutex queueMutex_;
+  std::condition_variable queueCondition_;
+  std::condition_variable idleCondition_;
+  std::deque<QString> queue_;
+  std::thread writer_;
+  bool writerBusy_ = false;
+  bool stopWriter_ = false;
+  quint64 droppedRecords_ = 0;
 };
 
 #endif /* AUDIT_LOGGER_H */

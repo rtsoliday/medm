@@ -51,9 +51,9 @@ QString formatHex(long value);
  * MEDM's (long)strtoul() and DBR_LONG put make it. */
 double integerInputValue(qlonglong value, bool signedIntegerChannel);
 
-/* Format a long as octal string.
- * Handles negative values with leading minus sign.
- * Returns string like "755" or "-123". */
+/* Format a long as octal string, as MEDM does through EPICS
+ * cvtInt32ToOctalString(): a leading 0, after the minus sign of a negative
+ * value. Returns strings like "0755", "-0123" or "0". */
 QString formatOctal(long value);
 
 } // namespace TextFormatUtils

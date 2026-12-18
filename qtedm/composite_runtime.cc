@@ -6,6 +6,7 @@
 #include "channel_access_context.h"
 #include "pv_channel_manager.h"
 #include "statistics_tracker.h"
+#include "update_coordinator.h"
 
 #include <QDebug>
 
@@ -42,6 +43,7 @@ CompositeRuntime::CompositeRuntime(CompositeElement *element)
 CompositeRuntime::~CompositeRuntime()
 {
   stop();
+  UpdateCoordinator::instance().cancelAction(this);
 }
 
 void CompositeRuntime::start()
@@ -110,7 +112,7 @@ void CompositeRuntime::initializeChannels()
   if (visibilityMode == TextVisibilityMode::kStatic) {
     /* Static mode - always visible and connected */
     element_->setChannelConnected(true);
-    element_->setRuntimeVisible(true);
+    applyRuntimeVisibility(true);
     return;
   }
 
@@ -200,7 +202,36 @@ void CompositeRuntime::handleChannelValue(int index, const SharedChannelData &da
   channel.severity = data.severity;
   channel.hasValue = data.hasValue;
 
+  deferVisibility_ = true;
   evaluateVisibility();
+  deferVisibility_ = false;
+}
+
+/* Value-driven visibility waits for the repaint tick, as in
+ * GraphicElementRuntimeBase::applyRuntimeVisibility(); connection changes
+ * apply at once. */
+void CompositeRuntime::applyRuntimeVisibility(bool visible)
+{
+  if (!element_) {
+    return;
+  }
+  const int requested = visible ? 1 : 0;
+  if (deferVisibility_) {
+    if (requested == requestedVisible_) {
+      return;
+    }
+    requestedVisible_ = requested;
+    QPointer<CompositeElement> element = element_;
+    UpdateCoordinator::instance().deferAction(this, [element, visible]() {
+      if (element) {
+        element->setRuntimeVisible(visible);
+      }
+    });
+    return;
+  }
+  UpdateCoordinator::instance().cancelAction(this);
+  requestedVisible_ = requested;
+  element_->setRuntimeVisible(visible);
 }
 
 void CompositeRuntime::evaluateVisibility()
@@ -224,13 +255,13 @@ void CompositeRuntime::evaluateVisibility()
 
   if (!anyChannels) {
     element_->setChannelConnected(true);
-    element_->setRuntimeVisible(true);
+    applyRuntimeVisibility(true);
     return;
   }
 
   if (!allConnected) {
     element_->setChannelConnected(false);
-    element_->setRuntimeVisible(true);
+    applyRuntimeVisibility(true);
     return;
   }
 
@@ -260,7 +291,7 @@ void CompositeRuntime::evaluateVisibility()
   }
 
   element_->setChannelConnected(true);
-  element_->setRuntimeVisible(visible);
+  applyRuntimeVisibility(visible);
 }
 
 bool CompositeRuntime::evaluateCalcExpression(double &result) const

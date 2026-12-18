@@ -28,6 +28,19 @@ qint64 epicsTimestampToMs(const epicsTimeStamp &stamp)
   return millis;
 }
 
+/* MEDM's limits for an enum pen span its states. */
+void penChannelLimits(const SharedChannelData &data, double *low,
+    double *high)
+{
+  if (data.nativeFieldType == DBR_ENUM) {
+    *low = data.displayLow;
+    *high = data.displayHigh;
+  } else {
+    *low = data.lopr;
+    *high = data.hopr;
+  }
+}
+
 } // namespace
 
 StripChartRuntime::StripChartRuntime(StripChartElement *element)
@@ -306,7 +319,9 @@ void StripChartRuntime::handleConnectionEvent(int index,
     pen.connected = true;
     pen.fieldType = data.nativeFieldType;
     pen.elementCount = std::max<long>(data.nativeElementCount, 1);
-    if (!isNumericFieldType(pen.fieldType) || pen.elementCount < 1) {
+    /* MEDM plots an enum pen's state index. */
+    if ((!isNumericFieldType(pen.fieldType) && pen.fieldType != DBR_ENUM)
+        || pen.elementCount < 1) {
       qWarning() << "Strip chart channel" << pen.channelName
                  << "is not a numeric scalar";
       invokeOnElement([index](StripChartElement *element) {
@@ -327,8 +342,9 @@ void StripChartRuntime::handleConnectionEvent(int index,
     }
 
     if (data.hasControlInfo) {
-      const double low = data.lopr;
-      const double high = data.hopr;
+      double low = 0.0;
+      double high = 0.0;
+      penChannelLimits(data, &low, &high);
       invokeOnElement([index, low, high](StripChartElement *element) {
         element->setRuntimeLimits(index, low, high);
       });
@@ -365,8 +381,9 @@ void StripChartRuntime::handleValueEvent(int index,
     return;
   }
   if (data.hasControlInfo) {
-    const double low = data.lopr;
-    const double high = data.hopr;
+    double low = 0.0;
+    double high = 0.0;
+    penChannelLimits(data, &low, &high);
     invokeOnElement([index, low, high](StripChartElement *element) {
       element->setRuntimeLimits(index, low, high);
     });

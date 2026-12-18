@@ -7,6 +7,7 @@
 #include <QTimer>
 
 #include "channel_subscription.h"
+#include "pva_bridge.h"
 #include "pv_protocol.h"
 
 struct PVA_OVERALL;
@@ -115,7 +116,8 @@ private:
   };
 
   PvaChannel *findOrCreateChannel(const SharedChannelKey &key,
-      const QString &rawName, const QString &pvName);
+      const QString &rawName, const QString &pvName,
+      double connectTimeoutSeconds = kPvaBridgeConnectTimeoutSeconds);
   void destroyChannelIfUnused(PvaChannel *channel);
   void scheduleInitialDelivery(quint64 subscriptionId);
   void deliverInitialState(quint64 subscriptionId);

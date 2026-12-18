@@ -11,7 +11,8 @@
 namespace {
 
 constexpr qint64 kRealtimeNotifyIntervalMs = 100;
-constexpr qint64 kPassiveNotifyIntervalMs = 200;
+/* MEDM redraws changed monitors at 10 Hz. */
+constexpr qint64 kPassiveNotifyIntervalMs = 100;
 constexpr int kPollIntervalMs = 100;
 
 static SharedChannelData toSharedChannelData(const PvaBridgeData &bridgeData)
@@ -107,7 +108,12 @@ SubscriptionHandle PvaChannelManager::subscribe(
   key.requestedType = requestedType;
   key.elementCount = elementCount;
 
-  PvaChannel *channel = findOrCreateChannel(key, parsed.rawName, parsed.pvName);
+  /* Channels are created on the GUI thread as a display opens, and the
+   * connect waits for each. At 1 s, every pva:// channel without a server
+   * froze the open for a second; one that answers later is picked up by
+   * the next poll, as after a server restart. */
+  PvaChannel *channel = findOrCreateChannel(key, parsed.rawName,
+      parsed.pvName, kPvaBridgeSubscribeConnectTimeoutSeconds);
   if (!channel) {
     return SubscriptionHandle();
   }
@@ -326,7 +332,8 @@ void PvaChannelManager::dispatchDeferredValueNotify(const SharedChannelKey &key,
 PvaChannelManager::PvaChannel *PvaChannelManager::findOrCreateChannel(
     const SharedChannelKey &key,
     const QString &rawName,
-    const QString &pvName)
+    const QString &pvName,
+    double connectTimeoutSeconds)
 {
   if (shutdownComplete_) {
     return nullptr;
@@ -341,7 +348,8 @@ PvaChannelManager::PvaChannel *PvaChannelManager::findOrCreateChannel(
   channel->rawName = rawName.trimmed();
   channel->pvName = pvName.trimmed();
   channel->bridge = pvaBridgeCreateChannel(channel->rawName.toStdString(),
-      channel->pvName.toStdString(), key.requestedType, key.elementCount);
+      channel->pvName.toStdString(), key.requestedType, key.elementCount,
+      connectTimeoutSeconds);
   if (!channel->bridge) {
     delete channel;
     return nullptr;

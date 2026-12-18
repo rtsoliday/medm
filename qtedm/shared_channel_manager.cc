@@ -18,7 +18,11 @@ namespace {
 /* Minimum interval between subscriber notifications per channel (100ms = 10Hz max).
  * This rate limits high-frequency PV updates to reduce CPU load. */
 constexpr qint64 kRealtimeNotifyIntervalMs = 100;
-constexpr qint64 kPassiveNotifyIntervalMs = 200;
+/* MEDM redraws changed monitors at 10 Hz. */
+constexpr qint64 kPassiveNotifyIntervalMs = 100;
+/* A deferred delivery due within this much of a timer tick goes with it,
+ * so channels with nearby deadlines share one tick. */
+constexpr qint64 kDeferredDeliverySlackMs = 20;
 /* Idle time after the last connection change before reporting completion. */
 constexpr int kConnectionCompletionIdleMs = 100;
 constexpr size_t kMaximumCallbackBytes = 128 * 1024 * 1024;
@@ -28,6 +32,8 @@ constexpr size_t kMaximumCallbackPayloadBytes = 64 * 1024 * 1024;
  * access state. */
 constexpr size_t kMaximumCallbackEvents = 4096;
 constexpr size_t kCallbackDrainBatch = 64;
+constexpr size_t kCallbackDrainMaximum = 4096;
+constexpr qint64 kCallbackDrainBudgetMs = 8;
 std::atomic<SharedChannelManager *> gSharedChannelManager{nullptr};
 
 size_t callbackPayloadSize(const event_handler_args &args)
@@ -85,6 +91,9 @@ SharedChannelManager::SharedChannelManager()
   deliveryTimer_.start();
   connect(&connectionCompletionTimer_, &QTimer::timeout,
       this, &SharedChannelManager::reportConnectionCompletion);
+  deferredDeliveryTimer_.setSingleShot(true);
+  connect(&deferredDeliveryTimer_, &QTimer::timeout,
+      this, &SharedChannelManager::processDeferredDeliveries);
   if (QCoreApplication *core = QCoreApplication::instance()) {
     connect(core, &QCoreApplication::aboutToQuit, this,
         &SharedChannelManager::shutdown);
@@ -426,8 +435,10 @@ void SharedChannelManager::destroyChannelIfUnused(SharedChannel *channel)
     channel->channelId = nullptr;
   }
 
+  /* Closing a display clears each of its channels: one flush on the next
+   * event-loop turn sends all the clears, not a socket write per channel. */
   if (canUseCa) {
-    ca_flush_io();
+    scheduleDeferredFlush();
   }
   delete channel;
 }
@@ -633,10 +644,17 @@ void SharedChannelManager::queueCallbackEvent(CallbackEvent event,
       const auto bytesOverloaded = [this, dataBytes]() {
         return callbackBytes_ + dataBytes > kMaximumCallbackBytes;
       };
-      const auto eraseEvent = [this](std::deque<CallbackEvent>::iterator it) {
+      /* A superseded event is coalesced: its channel keeps a newer state
+       * of the same kind. Only an event lost without one is a discard. */
+      const auto eraseEvent = [this](std::deque<CallbackEvent>::iterator it,
+          bool superseded) {
         noteCallbackEventRemoved(*it);
         callbackBytes_ -= it->data.size();
-        ++droppedCallbackEvents_;
+        if (superseded) {
+          ++coalescedCallbackEvents_;
+        } else {
+          ++droppedCallbackEvents_;
+        }
         return callbackEvents_.erase(it);
       };
       /* The oldest value or metadata event that a newer one of the same
@@ -670,20 +688,28 @@ void SharedChannelManager::queueCallbackEvent(CallbackEvent event,
        * append the newest state after all surviving older events. A reconnect
        * must retain the last disconnect in its original position: processing
        * it clears the previous epoch's values, metadata and subscriptions.
-       * Never discard another channel's sole lifecycle notification. */
-      if (lifecycle && (countOverloaded() || bytesOverloaded())) {
+       * Never discard another channel's sole lifecycle notification.
+       * Scan only when this channel has older state of this kind queued:
+       * a connection storm of distinct channels must not rescan the whole
+       * inbox for every event while CA holds the lock. */
+      int olderLifecycle = lifecycle
+          && (countOverloaded() || bytesOverloaded())
+          ? queuedLifecycleEvents_.value(incomingKey) : 0;
+      if (olderLifecycle > 0) {
         bool retainedDisconnect = false;
-        for (size_t index = callbackEvents_.size(); index > 0; --index) {
+        for (size_t index = callbackEvents_.size();
+             index > 0 && olderLifecycle > 0; --index) {
           auto it = callbackEvents_.begin()
               + static_cast<std::deque<CallbackEvent>::difference_type>(index - 1);
           if (it->channelInstanceId == event.channelInstanceId
               && it->kind == event.kind) {
+            --olderLifecycle;
             if (event.kind == CallbackKind::kConnection && event.firstFlag
                 && !it->firstFlag && !retainedDisconnect) {
               retainedDisconnect = true;
               continue;
             }
-            eraseEvent(it);
+            eraseEvent(it, true);
           }
         }
       }
@@ -695,14 +721,15 @@ void SharedChannelManager::queueCallbackEvent(CallbackEvent event,
       if (countOverloaded()) {
         auto victim = oldestSuperseded();
         if (victim != callbackEvents_.end()) {
-          eraseEvent(victim);
+          eraseEvent(victim, true);
         }
       }
       /* The byte bound holds: superseded states go first, then, only as a
        * last resort, the oldest values. */
       while (bytesOverloaded()) {
         auto victim = oldestSuperseded();
-        if (victim == callbackEvents_.end()) {
+        bool superseded = victim != callbackEvents_.end();
+        if (!superseded) {
           victim = std::find_if(callbackEvents_.begin(), callbackEvents_.end(),
               [](const CallbackEvent &queued) {
                 return queued.kind == CallbackKind::kValue;
@@ -711,7 +738,7 @@ void SharedChannelManager::queueCallbackEvent(CallbackEvent event,
         if (victim == callbackEvents_.end()) {
           break;
         }
-        eraseEvent(victim);
+        eraseEvent(victim, superseded);
       }
       if (bytesOverloaded()) {
         ++droppedCallbackEvents_;
@@ -741,6 +768,8 @@ void SharedChannelManager::noteCallbackEventQueued(const CallbackEvent &event)
 {
   if (event.kind != CallbackKind::kValue
       && event.kind != CallbackKind::kControlInfo) {
+    ++queuedLifecycleEvents_[qMakePair(event.channelInstanceId,
+        static_cast<int>(event.kind))];
     return;
   }
   int &count = queuedPayloadEvents_[qMakePair(event.channelInstanceId,
@@ -756,6 +785,11 @@ void SharedChannelManager::noteCallbackEventRemoved(const CallbackEvent &event)
 {
   if (event.kind != CallbackKind::kValue
       && event.kind != CallbackKind::kControlInfo) {
+    auto lifecycle = queuedLifecycleEvents_.find(qMakePair(
+        event.channelInstanceId, static_cast<int>(event.kind)));
+    if (lifecycle != queuedLifecycleEvents_.end() && --lifecycle.value() <= 0) {
+      queuedLifecycleEvents_.erase(lifecycle);
+    }
     return;
   }
   const QPair<quint64, int> key(event.channelInstanceId,
@@ -776,11 +810,26 @@ void SharedChannelManager::removeCallbackChannel(quint64 channelInstanceId)
 {
   std::lock_guard<std::mutex> lock(callbackMutex_);
   callbackChannels_.remove(channelInstanceId);
-  for (auto it = callbackEvents_.begin(); it != callbackEvents_.end();) {
+  /* Closing a display releases each of its channels. Scan the inbox only
+   * for a channel with events still queued, and only until they are all
+   * found: a full scan per channel made closing a large display scale with
+   * channels times queued events. */
+  int queued = 0;
+  for (CallbackKind kind : {CallbackKind::kConnection, CallbackKind::kValue,
+       CallbackKind::kControlInfo, CallbackKind::kAccessRights}) {
+    const auto key = qMakePair(channelInstanceId, static_cast<int>(kind));
+    queued += (kind == CallbackKind::kValue
+                  || kind == CallbackKind::kControlInfo)
+        ? queuedPayloadEvents_.value(key)
+        : queuedLifecycleEvents_.value(key);
+  }
+  for (auto it = callbackEvents_.begin();
+       queued > 0 && it != callbackEvents_.end();) {
     if (it->channelInstanceId == channelInstanceId) {
       noteCallbackEventRemoved(*it);
       callbackBytes_ -= it->data.size();
       it = callbackEvents_.erase(it);
+      --queued;
     } else {
       ++it;
     }
@@ -790,8 +839,18 @@ void SharedChannelManager::removeCallbackChannel(quint64 channelInstanceId)
 void SharedChannelManager::drainCallbackEvents()
 {
   /* Take one event at a time so a batch cannot retain another inbox-sized
-   * allocation while CA refills it. Yield to Qt after a bounded batch. */
-  for (size_t index = 0; index < kCallbackDrainBatch; ++index) {
+   * allocation while CA refills it. Yield to Qt after a bounded batch, or
+   * after a few milliseconds once that batch is done: a connection storm
+   * of thousands of channels then needs tens of event-loop turns rather
+   * than hundreds, while paints and input still run several times a
+   * frame. */
+  QElapsedTimer budget;
+  budget.start();
+  for (size_t index = 0; index < kCallbackDrainMaximum; ++index) {
+    if (index >= kCallbackDrainBatch
+        && budget.elapsed() >= kCallbackDrainBudgetMs) {
+      break;
+    }
     CallbackEvent event;
     {
       std::lock_guard<std::mutex> lock(callbackMutex_);
@@ -832,11 +891,14 @@ void SharedChannelManager::drainCallbackEvents()
       callbackDrainScheduled_ = false;
     }
   }
+  /* Coalescing an older state of the same channel is not a loss: only
+   * events whose channel kept no newer state are reported. */
   if (dropped != reportedDroppedCallbackEvents_
       && deliveryTimer_.elapsed() - lastCallbackWarningMs_ >= 5000) {
     qWarning() << "QtEDM: bounded CA inbox discarded"
                << dropped - reportedDroppedCallbackEvents_
-               << "events (overload, invalid payload, or payload over 64 MiB)";
+               << "events with no newer state (invalid payloads, payloads "
+                  "over 64 MiB, or over 128 MiB of waveforms queued)";
     reportedDroppedCallbackEvents_ = dropped;
     lastCallbackWarningMs_ = deliveryTimer_.elapsed();
   }
@@ -917,6 +979,59 @@ void SharedChannelManager::onDeferredValueNotify(quint64 channelInstanceId,
   delivery.lastNotifyTimeMs = deliveryTimer_.elapsed();
   ++channel->updateCount;
   dispatchValueCallbacks(channel, deliveryMode);
+}
+
+bool SharedChannelManager::hasValueSubscribers(const SharedChannel *channel,
+    ChannelDeliveryMode deliveryMode) const
+{
+  for (const Subscriber &sub : channel->subscribers) {
+    if (sub.deliveryMode == deliveryMode && sub.valueCallback) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void SharedChannelManager::queueDeferredDelivery(quint64 channelInstanceId,
+    ChannelDeliveryMode deliveryMode, qint64 dueMs)
+{
+  DeferredDelivery deferred;
+  deferred.channelInstanceId = channelInstanceId;
+  deferred.deliveryMode = deliveryMode;
+  deferred.dueMs = dueMs;
+  deferredDeliveries_.push_back(deferred);
+  if (deferredDeliveryDueMs_ >= 0 && deferredDeliveryDueMs_ <= dueMs) {
+    return;
+  }
+  deferredDeliveryDueMs_ = dueMs;
+  deferredDeliveryTimer_.start(static_cast<int>(
+      std::max<qint64>(0, dueMs - deliveryTimer_.elapsed())));
+}
+
+void SharedChannelManager::processDeferredDeliveries()
+{
+  deferredDeliveryDueMs_ = -1;
+  if (!acceptingCallbacks_.load(std::memory_order_acquire)) {
+    deferredDeliveries_.clear();
+    return;
+  }
+  /* Deliveries may destroy channels or queue new deferrals; work from a
+   * private list, and look each channel up again by its instance id. */
+  std::vector<DeferredDelivery> deferred;
+  deferred.swap(deferredDeliveries_);
+  const qint64 nowMs = deliveryTimer_.elapsed();
+  std::vector<DeferredDelivery> later;
+  for (const DeferredDelivery &entry : deferred) {
+    if (entry.dueMs <= nowMs + kDeferredDeliverySlackMs) {
+      onDeferredValueNotify(entry.channelInstanceId, entry.deliveryMode);
+    } else {
+      later.push_back(entry);
+    }
+  }
+  for (const DeferredDelivery &entry : later) {
+    queueDeferredDelivery(entry.channelInstanceId, entry.deliveryMode,
+        entry.dueMs);
+  }
 }
 
 void SharedChannelManager::onControlInfoReceived(quint64 channelInstanceId,
@@ -1317,6 +1432,10 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
 
   const auto requestDelivery =
       [this, channel, forceImmediate](ChannelDeliveryMode deliveryMode) {
+        /* Most channels have subscribers of one mode only. */
+        if (!hasValueSubscribers(channel, deliveryMode)) {
+          return;
+        }
         DeliveryState &delivery =
             deliveryMode == ChannelDeliveryMode::kPassive
             ? channel->passiveDelivery : channel->realtimeDelivery;
@@ -1329,11 +1448,8 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
             && elapsedMs < interval) {
           if (!delivery.notifyPending) {
             delivery.notifyPending = true;
-            const quint64 channelInstanceId = channel->instanceId;
-            QTimer::singleShot(static_cast<int>(interval - elapsedMs), this,
-                [this, channelInstanceId, deliveryMode]() {
-                  onDeferredValueNotify(channelInstanceId, deliveryMode);
-                });
+            queueDeferredDelivery(channel->instanceId, deliveryMode,
+                delivery.lastNotifyTimeMs + interval);
           }
           return;
         }
@@ -1854,10 +1970,14 @@ void SharedChannelManager::shutdown()
     callbackChannels_.clear();
     callbackEvents_.clear();
     queuedPayloadEvents_.clear();
+    queuedLifecycleEvents_.clear();
     supersededPayloadEvents_ = 0;
     callbackBytes_ = 0;
   }
   connectionCompletionTimer_.stop();
+  deferredDeliveryTimer_.stop();
+  deferredDeliveries_.clear();
+  deferredDeliveryDueMs_ = -1;
   flushScheduled_ = false;
 
   ChannelAccessContext *context = ChannelAccessContext::instanceIfExists();

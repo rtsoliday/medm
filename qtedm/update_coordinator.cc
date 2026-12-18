@@ -56,6 +56,46 @@ void UpdateCoordinator::requestUpdate(QWidget *widget,
   }
 }
 
+/* Each dirty child otherwise makes Qt walk the siblings above it. On a
+ * dense display that can dominate a frame. Mark the common parent once
+ * per burst so Qt composites all layers in order, including overlays. */
+void UpdateCoordinator::requestParentUpdate(QWidget *child)
+{
+  QWidget *parent = child->parentWidget();
+  if (!parent || child->isWindow() || child->autoFillBackground()
+      || child->testAttribute(Qt::WA_OpaquePaintEvent)) {
+    child->update();
+    return;
+  }
+  if (!child->isVisible()) {
+    return;
+  }
+  if (pendingParents_.isEmpty()) {
+    /* Allow one CA drain budget for adjacent updates to arrive. */
+    constexpr int burstIntervalMs = 8;
+    QTimer::singleShot(burstIntervalMs, timer_, [this]() {
+      QHash<QWidget *, PendingUpdate> updates;
+      updates.swap(pendingParents_);
+      for (const auto &pending : updates) {
+        if (pending.widget) {
+          pending.widget->update(pending.dirtyRegion);
+        }
+      }
+    });
+  }
+  auto &pending = pendingParents_[parent];
+  if (!pending.widget) {
+    pending.widget = parent;
+    pending.dirtyRegion = QRegion();
+  }
+  pending.dirtyRegion |= child->geometry();
+  /* Bound the cost of region unions on screens with thousands of PVs. */
+  constexpr int maxRectangles = 128;
+  if (pending.dirtyRegion.rectCount() > maxRectangles) {
+    pending.dirtyRegion = pending.dirtyRegion.boundingRect();
+  }
+}
+
 void UpdateCoordinator::deferAction(const void *key,
     std::function<void()> action)
 {

@@ -2,6 +2,7 @@
 
 #include "medm_colors.h"
 #include "text_font_utils.h"
+#include "update_coordinator.h"
 #include "text_format_utils.h"
 #include "pv_name_utils.h"
 #include "medm_widget_state.h"
@@ -289,6 +290,8 @@ void BarMonitorElement::setExecuteMode(bool execute)
     return;
   }
   executeMode_ = execute;
+  /* Parent repaints skip opaque children. */
+  setAttribute(Qt::WA_OpaquePaintEvent, !execute || !parentWidget());
   applyMedmMinimumSize();
   clearRuntimeState();
 }
@@ -356,7 +359,7 @@ void BarMonitorElement::setRuntimeValue(double value)
   runtimeValue_ = value;
   hasRuntimeValue_ = true;
   if (executeMode_ && runtimeConnected_ && changed) {
-    update();
+    UpdateCoordinator::instance().requestParentUpdate(this);
   }
 }
 
@@ -633,6 +636,16 @@ void BarMonitorElement::paintEvent(QPaintEvent *event)
 
   if (executeMode_ && !runtimeConnected_) {
     painter.fillRect(rect(), Qt::white);
+    if (selected_) {
+      paintSelectionOverlay(painter);
+    }
+    return;
+  }
+
+  /* The undecorated track covers the entire widget. Its opaque fill
+   * would paint over the bevel, and it has no text to measure. */
+  if (label_ == MeterLabel::kNoDecorations && barTrackColor().alpha() == 255) {
+    paintFill(painter, QRectF(rect()));
     if (selected_) {
       paintSelectionOverlay(painter);
     }

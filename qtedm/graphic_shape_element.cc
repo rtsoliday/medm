@@ -278,7 +278,7 @@ void GraphicShapeElement::onExecuteStateApplied()
 void GraphicShapeElement::onRuntimeSeverityChanged()
 {
   if (executeMode_ && colorMode_ == TextColorMode::kAlarm) {
-    onExecuteStateApplied();
+    UpdateCoordinator::instance().requestParentUpdate(this);
   }
 }
 

@@ -21,6 +21,8 @@
 #include "plot_export_utils.h"
 #include "pva_bridge.h"
 #include "rectangle_element.h"
+#include "rectangle_runtime.h"
+#include "shared_channel_manager.h"
 #include "widget_image_export_utils.h"
 
 namespace {
@@ -51,6 +53,7 @@ private slots:
   void heatmapTracksDimensionsRangeAndTransforms();
   void heatmapBoundsSyntheticPreviewForLargeConfiguredGrids();
   void dynamicGraphicAppliesRuntimeVisibilityAndSeverity();
+  void alarmGraphicWaitsForFirstValueAfterReconnect();
   void imageTracksRuntimeFrameSelection();
   void uncachedGifSeeksAnyFrame();
   void cartesianExportsCsvSddsAndFailures();
@@ -435,6 +438,47 @@ void TestPlotGraphicRuntimes::dynamicGraphicAppliesRuntimeVisibilityAndSeverity(
   QVERIFY(rectangle.isVisible());
   rectangle.setRuntimeConnected(false);
   QVERIFY(!renderWidget(&rectangle).isNull());
+}
+
+void TestPlotGraphicRuntimes::alarmGraphicWaitsForFirstValueAfterReconnect()
+{
+  RectangleElement tile;
+  tile.resize(24, 24);
+  tile.setFill(RectangleFill::kSolid);
+  tile.setColorMode(TextColorMode::kAlarm);
+  tile.show();
+  tile.setExecuteMode(true);
+  RectangleRuntime runtime(&tile);
+  /* Drive the runtime directly so a metadata-only notification and a
+   * paint can occur between connection and the first monitor value. */
+  runtime.started_ = true;
+  runtime.channels_[0].name = QStringLiteral("test:alarm");
+  const auto color = [&]() {
+    return renderWidget(&tile).pixelColor(12, 12);
+  };
+  SharedChannelData data;
+  data.connected = true;
+  runtime.handleChannelConnection(0, true);
+  QCOMPARE(color(), QColor(Qt::white));
+  data.hasValue = true;
+  data.severity = 0;
+  runtime.handleChannelData(0, data);
+  QCOMPARE(color(), QColor(0, 205, 0));
+  runtime.handleChannelConnection(0, false);
+  QCOMPARE(color(), QColor(Qt::white));
+  runtime.handleChannelConnection(0, true);
+  QCOMPARE(color(), QColor(Qt::white));
+  data.hasValue = false;
+  data.hasControlInfo = true;
+  runtime.handleChannelData(0, data);
+  QCOMPARE(color(), QColor(Qt::white));
+  data.hasValue = true;
+  data.severity = 2;
+  runtime.handleChannelData(0, data);
+  QCOMPARE(color(), QColor(Qt::red));
+  data.severity = 0;
+  runtime.handleChannelData(0, data);
+  QCOMPARE(color(), QColor(0, 205, 0));
 }
 
 void TestPlotGraphicRuntimes::imageTracksRuntimeFrameSelection()

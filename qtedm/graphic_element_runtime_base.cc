@@ -292,10 +292,6 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::handleChannelData(
     channel.hasControlInfo = true;
   }
 
-  if (channelIndex == 0 && element_) {
-    element_->setRuntimeSeverity(data.severity);
-  }
-
   deferVisibility_ = true;
   evaluateState();
   deferVisibility_ = false;
@@ -318,14 +314,18 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::evaluateState()
   }
 
   bool anyChannels = false;
-  bool allConnected = true;
+  bool ready = true;
   for (const auto &channel : channels_) {
     if (channel.name.isEmpty()) {
       continue;
     }
     anyChannels = true;
-    if (!channel.connected) {
-      allConnected = false;
+    /* A successful connection does not establish a normal alarm state.
+     * Keep an alarm graphic white until its primary value arrives, even
+     * if metadata or another channel gets here first after a reconnect. */
+    if (!channel.connected || (channel.index == 0 && !channel.hasValue
+            && element_->colorMode() == TextColorMode::kAlarm)) {
+      ready = false;
       break;
     }
   }
@@ -337,7 +337,7 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::evaluateState()
     return;
   }
 
-  if (!allConnected) {
+  if (!ready) {
     element_->setRuntimeConnected(false);
     element_->setRuntimeSeverity(kInvalidSeverity);
     applyRuntimeVisibility(true);

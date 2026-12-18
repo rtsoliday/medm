@@ -334,6 +334,8 @@ void TextMonitorElement::setRuntimeText(const QString &text)
   if (QLabel::text() == text) {
     return;
   }
+  /* QLabel::setText already queues a repaint. A second, delayed update
+   * would paint the same value twice on large text displays. */
   QLabel::setText(text);
 
   /* MEDM's medmTextUpdate.c textUpdateDraw() (line 394-405):
@@ -355,10 +357,6 @@ void TextMonitorElement::setRuntimeText(const QString &text)
       QLabel::setFont(fontToUse);
     }
   }
-
-  /* Use UpdateCoordinator for throttled updates with adaptive rate control.
-   * This reduces network load when updates arrive faster than we can paint. */
-  UpdateCoordinator::instance().requestUpdate(this);
 }
 
 void TextMonitorElement::setRuntimeConnected(bool connected)

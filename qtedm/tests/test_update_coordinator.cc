@@ -31,6 +31,7 @@ class TestUpdateCoordinator : public QObject
 private slots:
   void initTestCase();
   void mergesRegionsAndDeduplicatesWidgets();
+  void mergesChildUpdatesAndRepaintsOverlays();
   void ignoresDestroyedQueuedWidget();
   void replacementAtSameAddressGetsUpdate();
   void circularCacheWraparoundOrder();
@@ -59,6 +60,50 @@ void TestUpdateCoordinator::mergesRegionsAndDeduplicatesWidgets()
   QTRY_COMPARE_WITH_TIMEOUT(probe.paintCount, 1, 400);
   QVERIFY(probe.paintedRegion.intersects(first));
   QVERIFY(probe.paintedRegion.intersects(second));
+}
+
+void TestUpdateCoordinator::mergesChildUpdatesAndRepaintsOverlays()
+{
+  PaintProbe parent;
+  parent.resize(120, 80);
+  PaintProbe first, second, overlay, opaque;
+  for (auto *child : {&first, &second, &overlay, &opaque}) {
+    child->setParent(&parent);
+  }
+  first.setGeometry(5, 5, 30, 20);
+  second.setGeometry(60, 30, 20, 20);
+  overlay.setGeometry(20, 5, 15, 20);
+  opaque.setGeometry(85, 55, 20, 20);
+  opaque.setAttribute(Qt::WA_OpaquePaintEvent);
+  parent.show();
+  QCoreApplication::processEvents();
+  for (auto *probe : {&parent, &first, &second, &overlay, &opaque}) {
+    probe->paintCount = 0;
+    probe->paintedRegion = QRegion();
+  }
+
+  auto &coordinator = UpdateCoordinator::instance();
+  /* A closed display can still be pending when the burst ends. */
+  {
+    QWidget doomed;
+    QWidget child(&doomed);
+    doomed.show();
+    coordinator.requestParentUpdate(&child);
+  }
+  coordinator.requestParentUpdate(&first);
+  coordinator.requestParentUpdate(&second);
+  coordinator.requestParentUpdate(&first);
+  QTRY_COMPARE_WITH_TIMEOUT(parent.paintCount, 1, 400);
+  QVERIFY(parent.paintedRegion.contains(first.geometry()));
+  QVERIFY(parent.paintedRegion.contains(second.geometry()));
+  QCOMPARE(first.paintCount, 1);
+  QCOMPARE(second.paintCount, 1);
+  QCOMPARE(overlay.paintCount, 1);
+  QCOMPARE(opaque.paintCount, 0);
+
+  /* Qt excludes opaque children from parent repaints. */
+  coordinator.requestParentUpdate(&opaque);
+  QTRY_COMPARE_WITH_TIMEOUT(opaque.paintCount, 1, 400);
 }
 
 void TestUpdateCoordinator::ignoresDestroyedQueuedWidget()

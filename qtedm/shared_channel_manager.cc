@@ -644,72 +644,36 @@ void SharedChannelManager::queueCallbackEvent(CallbackEvent event,
       const auto bytesOverloaded = [this, dataBytes]() {
         return callbackBytes_ + dataBytes > kMaximumCallbackBytes;
       };
-      /* A superseded event is coalesced: its channel keeps a newer state
-       * of the same kind. Only an event lost without one is a discard. */
-      const auto eraseEvent = [this](std::deque<CallbackEvent>::iterator it,
-          bool superseded) {
-        noteCallbackEventRemoved(*it);
-        callbackBytes_ -= it->data.size();
-        if (superseded) {
-          ++coalescedCallbackEvents_;
-        } else {
-          ++droppedCallbackEvents_;
-        }
-        return callbackEvents_.erase(it);
-      };
-      /* The oldest value or metadata event that a newer one of the same
-       * channel and kind supersedes, counting this event as queued. A
-       * channel's newest state is never discarded to make room for other
-       * channels: it may be the last the channel ever sends (a record that
-       * never processes again), and losing it left large displays partly
-       * unfilled after their initial burst of connections. */
-      const QPair<quint64, int> incomingKey(event.channelInstanceId,
+      const CallbackKey incomingKey(event.channelInstanceId,
           static_cast<int>(event.kind));
-      const auto oldestSuperseded = [&]() {
-        const bool supersedesQueued = !lifecycle
-            && queuedPayloadEvents_.contains(incomingKey);
-        if (supersededPayloadEvents_ == 0 && !supersedesQueued) {
-          return callbackEvents_.end();
-        }
-        return std::find_if(callbackEvents_.begin(), callbackEvents_.end(),
-            [&](const CallbackEvent &queued) {
-              if (queued.kind != CallbackKind::kValue
-                  && queued.kind != CallbackKind::kControlInfo) {
-                return false;
+      if (lifecycle && (countOverloaded() || bytesOverloaded())) {
+        /* A reconnect must still observe the most recent disconnect at
+         * its original position, invalidating the old connection epoch.
+         * Only inspect this channel's lifecycle events. */
+        auto queued = queuedByKey_.find(incomingKey);
+        if (queued != queuedByKey_.end()) {
+          auto &positions = queued.value();
+          auto keep = callbackEvents_.end();
+          if (event.kind == CallbackKind::kConnection && event.firstFlag) {
+            for (auto it = positions.rbegin(); it != positions.rend(); ++it) {
+              if (!(*it)->firstFlag) {
+                keep = *it;
+                break;
               }
-              const QPair<quint64, int> key(queued.channelInstanceId,
-                  static_cast<int>(queued.kind));
-              return queuedPayloadEvents_.value(key) > 1
-                  || (supersedesQueued && key == incomingKey);
-            });
-      };
-      /* Preserve ordinary ordered bursts, including triggers and alarms.
-       * Under overload replace this channel's older lifecycle state, then
-       * append the newest state after all surviving older events. A reconnect
-       * must retain the last disconnect in its original position: processing
-       * it clears the previous epoch's values, metadata and subscriptions.
-       * Never discard another channel's sole lifecycle notification.
-       * Scan only when this channel has older state of this kind queued:
-       * a connection storm of distinct channels must not rescan the whole
-       * inbox for every event while CA holds the lock. */
-      int olderLifecycle = lifecycle
-          && (countOverloaded() || bytesOverloaded())
-          ? queuedLifecycleEvents_.value(incomingKey) : 0;
-      if (olderLifecycle > 0) {
-        bool retainedDisconnect = false;
-        for (size_t index = callbackEvents_.size();
-             index > 0 && olderLifecycle > 0; --index) {
-          auto it = callbackEvents_.begin()
-              + static_cast<std::deque<CallbackEvent>::difference_type>(index - 1);
-          if (it->channelInstanceId == event.channelInstanceId
-              && it->kind == event.kind) {
-            --olderLifecycle;
-            if (event.kind == CallbackKind::kConnection && event.firstFlag
-                && !it->firstFlag && !retainedDisconnect) {
-              retainedDisconnect = true;
-              continue;
             }
-            eraseEvent(it, true);
+          }
+          for (auto it = positions.begin(); it != positions.end();) {
+            if (*it == keep) {
+              ++it;
+            } else {
+              callbackBytes_ -= (*it)->data.size();
+              callbackEvents_.erase(*it);
+              it = positions.erase(it);
+              ++coalescedCallbackEvents_;
+            }
+          }
+          if (positions.empty()) {
+            queuedByKey_.erase(queued);
           }
         }
       }
@@ -719,15 +683,16 @@ void SharedChannelManager::queueCallbackEvent(CallbackEvent event,
        * retains at most its newest value and metadata in addition to the
        * fixed capacity. */
       if (countOverloaded()) {
-        auto victim = oldestSuperseded();
+        auto victim = oldestSuperseded(incomingKey);
         if (victim != callbackEvents_.end()) {
-          eraseEvent(victim, true);
+          takeOldestForKey(victim);
+          ++coalescedCallbackEvents_;
         }
       }
       /* The byte bound holds: superseded states go first, then, only as a
        * last resort, the oldest values. */
       while (bytesOverloaded()) {
-        auto victim = oldestSuperseded();
+        auto victim = oldestSuperseded(incomingKey);
         bool superseded = victim != callbackEvents_.end();
         if (!superseded) {
           victim = std::find_if(callbackEvents_.begin(), callbackEvents_.end(),
@@ -738,7 +703,12 @@ void SharedChannelManager::queueCallbackEvent(CallbackEvent event,
         if (victim == callbackEvents_.end()) {
           break;
         }
-        eraseEvent(victim, superseded);
+        takeOldestForKey(victim);
+        if (superseded) {
+          ++coalescedCallbackEvents_;
+        } else {
+          ++droppedCallbackEvents_;
+        }
       }
       if (bytesOverloaded()) {
         ++droppedCallbackEvents_;
@@ -747,9 +717,7 @@ void SharedChannelManager::queueCallbackEvent(CallbackEvent event,
           event.data = QByteArray(static_cast<const char *>(data),
               static_cast<int>(dataBytes));
         }
-        callbackBytes_ += event.data.size();
-        noteCallbackEventQueued(event);
-        callbackEvents_.push_back(std::move(event));
+        appendCallbackEvent(std::move(event));
       }
     }
     if (!callbackDrainScheduled_) {
@@ -763,76 +731,80 @@ void SharedChannelManager::queueCallbackEvent(CallbackEvent event,
   }
 }
 
-/* Called with callbackMutex_ held. */
-void SharedChannelManager::noteCallbackEventQueued(const CallbackEvent &event)
+/* All inbox helpers run with callbackMutex_ held. */
+void SharedChannelManager::appendCallbackEvent(CallbackEvent event)
 {
-  if (event.kind != CallbackKind::kValue
-      && event.kind != CallbackKind::kControlInfo) {
-    ++queuedLifecycleEvents_[qMakePair(event.channelInstanceId,
-        static_cast<int>(event.kind))];
-    return;
+  const CallbackKey key(event.channelInstanceId, static_cast<int>(event.kind));
+  auto &positions = queuedByKey_[key];
+  if (!positions.empty() && (event.kind == CallbackKind::kValue
+      || event.kind == CallbackKind::kControlInfo)) {
+    const auto previous = positions.back();
+    supersededPayloads_.emplace(previous->sequence, previous);
   }
-  int &count = queuedPayloadEvents_[qMakePair(event.channelInstanceId,
-      static_cast<int>(event.kind))];
-  if (count > 0) {
-    ++supersededPayloadEvents_;
-  }
-  ++count;
+  event.sequence = nextCallbackSequence_++;
+  callbackBytes_ += event.data.size();
+  positions.push_back(callbackEvents_.insert(callbackEvents_.end(),
+      std::move(event)));
 }
 
-/* Called with callbackMutex_ held. */
-void SharedChannelManager::noteCallbackEventRemoved(const CallbackEvent &event)
+/* Include the replacement about to be queued. Even if there are no
+ * duplicates yet, its previous sample is now eligible for coalescing.
+ * Do not evict another channel's sole value to meet the event limit. */
+SharedChannelManager::CallbackIterator SharedChannelManager::oldestSuperseded(
+    const CallbackKey &incoming)
 {
-  if (event.kind != CallbackKind::kValue
-      && event.kind != CallbackKind::kControlInfo) {
-    auto lifecycle = queuedLifecycleEvents_.find(qMakePair(
-        event.channelInstanceId, static_cast<int>(event.kind)));
-    if (lifecycle != queuedLifecycleEvents_.end() && --lifecycle.value() <= 0) {
-      queuedLifecycleEvents_.erase(lifecycle);
+  auto oldest = supersededPayloads_.empty()
+      ? callbackEvents_.end() : supersededPayloads_.begin()->second;
+  const auto kind = static_cast<CallbackKind>(incoming.second);
+  if (kind == CallbackKind::kValue || kind == CallbackKind::kControlInfo) {
+    const auto queued = queuedByKey_.constFind(incoming);
+    if (queued != queuedByKey_.cend()) {
+      const auto previous = queued.value().front();
+      if (oldest == callbackEvents_.end() || previous->sequence < oldest->sequence) {
+        oldest = previous;
+      }
     }
-    return;
   }
-  const QPair<quint64, int> key(event.channelInstanceId,
-      static_cast<int>(event.kind));
-  auto it = queuedPayloadEvents_.find(key);
-  if (it == queuedPayloadEvents_.end()) {
-    return;
-  }
-  if (it.value() > 1) {
-    --supersededPayloadEvents_;
-    --it.value();
+  return oldest;
+}
+
+/* The global head, the oldest superseded payload and the oldest value
+ * are each the first event of their own (channel, kind) FIFO. */
+SharedChannelManager::CallbackEvent SharedChannelManager::takeOldestForKey(
+    CallbackIterator it)
+{
+  const CallbackKey key(it->channelInstanceId, static_cast<int>(it->kind));
+  auto queued = queuedByKey_.find(key);
+  Q_ASSERT(queued != queuedByKey_.end() && queued.value().front() == it);
+  queued.value().pop_front();
+  if (queued.value().empty()) {
+    queuedByKey_.erase(queued);
   } else {
-    queuedPayloadEvents_.erase(it);
+    supersededPayloads_.erase(it->sequence);
   }
+  callbackBytes_ -= it->data.size();
+  CallbackEvent event = std::move(*it);
+  callbackEvents_.erase(it);
+  return event;
 }
 
 void SharedChannelManager::removeCallbackChannel(quint64 channelInstanceId)
 {
   std::lock_guard<std::mutex> lock(callbackMutex_);
   callbackChannels_.remove(channelInstanceId);
-  /* Closing a display releases each of its channels. Scan the inbox only
-   * for a channel with events still queued, and only until they are all
-   * found: a full scan per channel made closing a large display scale with
-   * channels times queued events. */
-  int queued = 0;
   for (CallbackKind kind : {CallbackKind::kConnection, CallbackKind::kValue,
        CallbackKind::kControlInfo, CallbackKind::kAccessRights}) {
-    const auto key = qMakePair(channelInstanceId, static_cast<int>(kind));
-    queued += (kind == CallbackKind::kValue
-                  || kind == CallbackKind::kControlInfo)
-        ? queuedPayloadEvents_.value(key)
-        : queuedLifecycleEvents_.value(key);
-  }
-  for (auto it = callbackEvents_.begin();
-       queued > 0 && it != callbackEvents_.end();) {
-    if (it->channelInstanceId == channelInstanceId) {
-      noteCallbackEventRemoved(*it);
-      callbackBytes_ -= it->data.size();
-      it = callbackEvents_.erase(it);
-      --queued;
-    } else {
-      ++it;
+    const CallbackKey key(channelInstanceId, static_cast<int>(kind));
+    auto queued = queuedByKey_.find(key);
+    if (queued == queuedByKey_.end()) {
+      continue;
     }
+    for (auto it : queued.value()) {
+      supersededPayloads_.erase(it->sequence);
+      callbackBytes_ -= it->data.size();
+      callbackEvents_.erase(it);
+    }
+    queuedByKey_.erase(queued);
   }
 }
 
@@ -857,10 +829,7 @@ void SharedChannelManager::drainCallbackEvents()
       if (callbackEvents_.empty()) {
         break;
       }
-      event = std::move(callbackEvents_.front());
-      callbackEvents_.pop_front();
-      noteCallbackEventRemoved(event);
-      callbackBytes_ -= event.data.size();
+      event = takeOldestForKey(callbackEvents_.begin());
     }
     switch (event.kind) {
     case CallbackKind::kConnection:
@@ -1968,10 +1937,9 @@ void SharedChannelManager::shutdown()
   {
     std::lock_guard<std::mutex> lock(callbackMutex_);
     callbackChannels_.clear();
+    supersededPayloads_.clear();
+    queuedByKey_.clear();
     callbackEvents_.clear();
-    queuedPayloadEvents_.clear();
-    queuedLifecycleEvents_.clear();
-    supersededPayloadEvents_ = 0;
     callbackBytes_ = 0;
   }
   connectionCompletionTimer_.stop();

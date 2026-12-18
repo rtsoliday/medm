@@ -2,7 +2,8 @@
 
 #include <atomic>
 #include <mutex>
-#include <deque>
+#include <list>
+#include <map>
 #include <vector>
 
 #include <QElapsedTimer>
@@ -167,6 +168,7 @@ private:
   enum class CallbackKind { kConnection, kValue, kControlInfo, kAccessRights };
   struct CallbackEvent
   {
+    quint64 sequence = 0;
     CallbackKind kind = CallbackKind::kValue;
     quint64 channelInstanceId = 0;
     QByteArray data;
@@ -180,8 +182,12 @@ private:
       size_t dataBytes = 0);
   void removeCallbackChannel(quint64 channelInstanceId);
   void drainCallbackEvents();
-  void noteCallbackEventQueued(const CallbackEvent &event);
-  void noteCallbackEventRemoved(const CallbackEvent &event);
+  using CallbackKey = QPair<quint64, int>;
+  using CallbackQueue = std::list<CallbackEvent>;
+  using CallbackIterator = CallbackQueue::iterator;
+  void appendCallbackEvent(CallbackEvent event);
+  CallbackEvent takeOldestForKey(CallbackIterator it);
+  CallbackIterator oldestSuperseded(const CallbackKey &incoming);
 
   /* Deferred flush mechanism - batches CA operations to avoid blocking */
   void scheduleDeferredFlush();
@@ -219,14 +225,14 @@ private:
    * value, metadata, connection/access state and preceding disconnect per
    * active ID, bounding that storage by active channels without losing a
    * channel's latest state or epoch resets. */
-  std::deque<CallbackEvent> callbackEvents_;
-  /* Queued value and metadata events per (channel, kind), and how many of
-   * them a newer event of the same channel and kind supersedes. */
-  QHash<QPair<quint64, int>, int> queuedPayloadEvents_;
-  size_t supersededPayloadEvents_ = 0;
-  /* Queued connection and access-rights events per (channel, kind), so an
-   * overloaded inbox scans only when that channel has older state queued. */
-  QHash<QPair<quint64, int>, int> queuedLifecycleEvents_;
+  /* Stable positions let a CA producer unlink an old sample without
+   * scanning or shifting the inbox while holding the GUI drain's lock.
+   * Each per-key FIFO follows the same order as the shared FIFO. Only
+   * payloads with a newer sample are indexed for eviction, in arrival order. */
+  CallbackQueue callbackEvents_;
+  QHash<CallbackKey, std::list<CallbackIterator>> queuedByKey_;
+  std::map<quint64, CallbackIterator> supersededPayloads_;
+  quint64 nextCallbackSequence_ = 0;
   size_t callbackBytes_ = 0;
   bool callbackDrainScheduled_ = false;
   /* Events lost without a newer state of the same channel and kind. */

@@ -27,6 +27,8 @@ class TestMemoryGrowth : public QObject
 private slots:
   void pvaLatestGetReusesArrayStorage();
   void caInboxPreservesBurstsAndBoundsOverflow();
+  void caInboxDeliversAlarmDuringLargeDisplayBurst();
+  void caInboxKeepsGlobalOrderWhenCoalescing();
   void caInboxBoundsBytesAndDropsClosedChannels();
   void caInboxPreservesDisconnectAcrossLifecycleOverflow();
   void caInboxRetainsLifecycleForEveryActiveChannel();
@@ -142,6 +144,110 @@ void TestMemoryGrowth::caInboxPreservesBurstsAndBoundsOverflow()
   QCOMPARE(manager.callbackBytes_, size_t(0));
   manager.removeCallbackChannel(1);
   manager.instanceIdToChannel_.clear();
+}
+
+void TestMemoryGrowth::caInboxDeliversAlarmDuringLargeDisplayBurst()
+{
+  /* Simulate startup of a large display. The GUI has not drained its
+   * initial snapshots yet, while two thousand monitors keep changing.
+   * An alarm on another channel must survive all of those replacements. */
+  SharedChannelManager manager;
+  SharedChannelManager::SharedChannel alarm;
+  alarm.instanceId = 1;
+  alarm.connected = true;
+  alarm.cachedData.connected = true;
+  alarm.cachedData.nativeFieldType = DBF_DOUBLE;
+  alarm.cachedData.nativeElementCount = 1;
+  alarm.key.requestedType = DBR_TIME_DOUBLE;
+  QVector<int> observed;
+  SharedChannelManager::Subscriber subscriber;
+  subscriber.valueCallback = [&](const SharedChannelData &data) {
+    observed.append(data.severity);
+  };
+  alarm.subscribers.insert(1, subscriber);
+  manager.instanceIdToChannel_.insert(1, &alarm);
+  const auto enqueue = [&](quint64 id, int sample, short severity = 0) {
+    dbr_time_double value{};
+    value.value = sample;
+    value.severity = severity;
+    SharedChannelManager::CallbackEvent event;
+    event.channelInstanceId = id;
+    event.type = DBR_TIME_DOUBLE;
+    event.count = 1;
+    manager.queueCallbackEvent(event, &value, sizeof(value));
+  };
+  constexpr int count = 7161;
+  for (int id = 1; id <= count; ++id) {
+    manager.callbackChannels_.insert(id);
+    enqueue(id, 0);
+  }
+  enqueue(1, 2, 2);
+  for (int tick = 1; tick <= 10; ++tick) {
+    for (int id = count - 2150; id <= count; ++id) {
+      enqueue(id, tick);
+    }
+  }
+  QCOMPARE(manager.callbackEvents_.size(), size_t(count));
+  QCOMPARE(manager.coalescedCallbackEvents_, quint64(21511));
+  QCOMPARE(manager.droppedCallbackEvents_, quint64(0));
+  QCOMPARE(manager.queuedByKey_.size(), count);
+  QVERIFY(manager.supersededPayloads_.empty());
+  QTRY_VERIFY(manager.callbackEvents_.empty());
+  QCOMPARE(observed, QVector<int>({2}));
+  QCOMPARE(manager.callbackBytes_, size_t(0));
+  QVERIFY(manager.queuedByKey_.isEmpty());
+  enqueue(1, 0);
+  QTRY_COMPARE(observed, QVector<int>({2, 0}));
+  manager.instanceIdToChannel_.clear();
+}
+
+void TestMemoryGrowth::caInboxKeepsGlobalOrderWhenCoalescing()
+{
+  SharedChannelManager manager;
+  for (int id = 1; id <= 4096; ++id) {
+    manager.callbackChannels_.insert(id);
+  }
+  using Kind = SharedChannelManager::CallbackKind;
+  const auto enqueue = [&](int id, Kind kind = Kind::kValue) {
+    SharedChannelManager::CallbackEvent event;
+    event.kind = kind;
+    event.channelInstanceId = id;
+    manager.queueCallbackEvent(event, "a", 1);
+  };
+
+  /* The first 2 is superseded before the first 1 is, but 1 is older.
+   * Metadata is independent of the same channel's value. */
+  enqueue(1);
+  enqueue(2);
+  enqueue(1, Kind::kControlInfo);
+  enqueue(2);
+  enqueue(1);
+  for (int id = 3; id <= 4093; ++id) {
+    enqueue(id);
+  }
+  QCOMPARE(manager.supersededPayloads_.size(), size_t(2));
+  enqueue(4094);
+  QCOMPARE(manager.callbackEvents_.front().channelInstanceId, quint64(2));
+  enqueue(4095);
+  QCOMPARE(manager.callbackEvents_.front().kind, Kind::kControlInfo);
+  QVERIFY(manager.supersededPayloads_.empty());
+  enqueue(1);
+  QCOMPARE(manager.callbackEvents_.front().kind, Kind::kControlInfo);
+  QCOMPARE(manager.callbackEvents_.back().channelInstanceId, quint64(1));
+  QCOMPARE(manager.callbackBytes_, size_t(4096));
+  manager.removeCallbackChannel(1);
+  QCOMPARE(manager.callbackBytes_, size_t(4094));
+  enqueue(2);
+  enqueue(2);
+  QCOMPARE(manager.supersededPayloads_.size(), size_t(2));
+  manager.removeCallbackChannel(2);
+  QVERIFY(manager.supersededPayloads_.empty());
+  QCOMPARE(manager.callbackBytes_, size_t(4093));
+  QTRY_VERIFY(manager.callbackEvents_.empty());
+  QVERIFY(manager.queuedByKey_.isEmpty());
+  QCOMPARE(manager.callbackBytes_, size_t(0));
+  QCOMPARE(manager.coalescedCallbackEvents_, quint64(3));
+  QCOMPARE(manager.droppedCallbackEvents_, quint64(0));
 }
 
 void TestMemoryGrowth::caInboxBoundsBytesAndDropsClosedChannels()

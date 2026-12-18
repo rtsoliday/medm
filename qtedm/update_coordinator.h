@@ -44,6 +44,10 @@ public:
   void requestUpdate(QWidget *widget,
       const QRegion &dirtyRegion = QRegion());
 
+  /* Combine child damage on the parent, without delaying alarms until
+   * the next adaptive tick. Requires a non-opaque child. */
+  void requestParentUpdate(QWidget *child);
+
   /**
    * @brief Run an action at the next tick instead of now.
    *
@@ -103,6 +107,7 @@ private:
 
   QTimer *timer_ = nullptr;
   QHash<QWidget *, PendingUpdate> pendingWidgets_;
+  QHash<QWidget *, PendingUpdate> pendingParents_;
   QHash<const void *, std::function<void()>> pendingActions_;
   int baseIntervalMs_ = 100;     // Base interval (10Hz, as MEDM)
   int currentIntervalMs_ = 100;  // Current interval (may be increased by throttling)

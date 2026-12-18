@@ -80,6 +80,7 @@ template <typename ElementType, size_t ChannelCount = 5>
 class GraphicElementRuntimeBase : public QObject
 {
   friend class DisplayWindow;
+  friend class TestPlotGraphicRuntimes;
 
 public:
   explicit GraphicElementRuntimeBase(ElementType *element);

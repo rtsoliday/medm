@@ -141,6 +141,7 @@ private slots:
   void cartesianPlotBlanksUntilAuxiliaryChannelsConnect();
   void cartesianPlotDrawsPvaChannelWithoutMetadata();
   void cartesianPlotPlacesYScalarSamplesAtTheirTimeOnTimeAxis();
+  void cartesianPlotTracksDynamicWaveformLength();
   void textMonitorShowsEmptyEnumStateBlank();
   void zeroLengthLinesDrawNothing();
   void relatedDisplayLabelPadding();
@@ -2117,6 +2118,60 @@ void TestObserveOnlyControls::
   QCOMPARE(points.size(), 3);
   QCOMPARE(points.at(0), QPointF(firstMs / 1000.0, 10.0));
   QCOMPARE(points.at(2), QPointF((firstMs + 1000) / 1000.0, 12.0));
+}
+
+void TestObserveOnlyControls::cartesianPlotTracksDynamicWaveformLength()
+{
+  CartesianPlotElement plot;
+  plot.setExecuteMode(true);
+  plot.setTraceYChannel(0, QStringLiteral("test:nord:wf"));
+  CartesianPlotRuntime runtime(&plot);
+  runtime.started_ = true;
+  CartesianPlotRuntime::TraceState &trace = runtime.traces_[0];
+  trace.y.name = QStringLiteral("test:nord:wf");
+  trace.y.connected = true;
+  trace.y.readAccessKnown = true;
+  trace.y.canRead = true;
+  trace.y.hasControlInfo = true;
+  trace.y.precisionValid = true;
+  trace.y.elementCount = 1296;
+  runtime.updateTraceMode(0);
+  QCOMPARE(trace.mode, CartesianPlotTraceMode::kYVector);
+
+  /* NORD = 400 out of NELM = 1296: plot exactly 400 points, no zero tail. */
+  SharedChannelData sample400;
+  sample400.connected = true;
+  sample400.hasValue = true;
+  sample400.isNumeric = true;
+  sample400.isArray = true;
+  sample400.nativeElementCount = 1296;
+  sample400.arrayValues.fill(10.0, 400);
+  runtime.handleTraceValue(0, false, sample400);
+  QCOMPARE(plot.dataPointCount(0), 400);
+  QCOMPARE(plot.dataPoint(0, 399), QPointF(399.0, 10.0));
+
+  /* Shrink to NORD = 1 on the same vector channel. */
+  SharedChannelData sample1;
+  sample1.connected = true;
+  sample1.hasValue = true;
+  sample1.isNumeric = true;
+  sample1.isArray = true;
+  sample1.nativeElementCount = 1296;
+  sample1.arrayValues = {42.0};
+  sample1.numericValue = 42.0;
+  runtime.handleTraceValue(0, false, sample1);
+  QCOMPARE(plot.dataPointCount(0), 1);
+  QCOMPARE(plot.dataPoint(0, 0), QPointF(0.0, 42.0));
+
+  /* Shrink to NORD = 0: trace clears instead of keeping stale points. */
+  SharedChannelData sample0;
+  sample0.connected = true;
+  sample0.hasValue = true;
+  sample0.isNumeric = false;
+  sample0.isArray = true;
+  sample0.nativeElementCount = 1296;
+  runtime.handleTraceValue(0, false, sample0);
+  QCOMPARE(plot.dataPointCount(0), 0);
 }
 
 /* A pva:// channel sends its display limits and precision with its value,

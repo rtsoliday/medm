@@ -39,6 +39,7 @@ private slots:
   void caClearsObsoleteEnumLabels();
   void caBoundsFixedWidthText();
   void caDeliversShortenedWaveformsOnce();
+  void caAcceptsDynamicEmptyAndShortWaveforms();
   void caPutDeliversUnchangedNextValue();
   void caSamplesRetainAccessAndClearItOnDisconnect();
   void pluginDiagnosticsAreBoundedAndDeduplicated();
@@ -108,7 +109,7 @@ void TestMemoryGrowth::caInboxPreservesBurstsAndBoundsOverflow()
   invalidArgs.usr = reinterpret_cast<void *>(quintptr(1));
   invalidArgs.dbr = &invalidValue;
   invalidArgs.type = DBR_TIME_DOUBLE;
-  invalidArgs.count = 0;
+  invalidArgs.count = -1;
   invalidArgs.status = ECA_NORMAL;
   manager.valueCallback(invalidArgs);
   QCOMPARE(manager.callbackEvents_.size(), size_t(20));
@@ -632,6 +633,91 @@ void TestMemoryGrowth::caDeliversShortenedWaveformsOnce()
   QCOMPARE(values, QVector<double>({3.0, 5.0}));
   QVERIFY(!channel.passiveDelivery.notifyPending);
   QVERIFY(!channel.realtimeDelivery.notifyPending);
+}
+
+void TestMemoryGrowth::caAcceptsDynamicEmptyAndShortWaveforms()
+{
+  SharedChannelManager manager;
+  SharedChannelManager::SharedChannel channel;
+  channel.instanceId = 7;
+  channel.cachedData.nativeElementCount = 1296;
+  channel.cachedData.nativeFieldType = DBF_DOUBLE;
+  channel.key.requestedType = DBR_TIME_DOUBLE;
+  channel.key.elementCount = 0;
+  manager.instanceIdToChannel_.insert(7, &channel);
+  manager.callbackChannels_.insert(7);
+
+  QVector<int> lengths;
+  SharedChannelManager::Subscriber subscriber;
+  subscriber.deliveryMode = ChannelDeliveryMode::kRealtime;
+  subscriber.valueCallback = [&lengths](const SharedChannelData &data) {
+    QVERIFY(data.isArray);
+    lengths.append(data.arrayValues.size());
+  };
+  channel.subscribers.insert(1, subscriber);
+
+  /* 400-element payload for a 1296-element waveform (NORD < NELM). */
+  const size_t headerBytes =
+      dbr_size[DBR_TIME_DOUBLE] - dbr_value_size[DBR_TIME_DOUBLE];
+  QByteArray buf400(static_cast<int>(headerBytes + 400 * sizeof(double)), '\0');
+  auto *hdr400 = reinterpret_cast<dbr_time_double *>(buf400.data());
+  hdr400->severity = 0;
+  double *vals400 = &hdr400->value;
+  for (int i = 0; i < 400; ++i) {
+    vals400[i] = 10.0 + i;
+  }
+  event_handler_args args{};
+  args.usr = reinterpret_cast<void *>(quintptr(7));
+  args.dbr = buf400.constData();
+  args.type = DBR_TIME_DOUBLE;
+  args.count = 400;
+  args.status = ECA_NORMAL;
+  manager.valueCallback(args);
+  QTRY_COMPARE(lengths.size(), 1);
+  QCOMPARE(lengths.last(), 400);
+  QCOMPARE(channel.cachedData.arrayValues.last(), 409.0);
+
+  /* Shrink to 1 element on the same native waveform. */
+  dbr_time_double oneVal{};
+  oneVal.severity = 1; /* Severity change forces immediate delivery. */
+  oneVal.value = 42.0;
+  args.dbr = &oneVal;
+  args.count = 1;
+  manager.valueCallback(args);
+  QTRY_COMPARE(lengths.size(), 2);
+  QCOMPARE(lengths.last(), 1);
+  QCOMPARE(channel.cachedData.arrayValues.first(), 42.0);
+  QCOMPARE(channel.cachedData.numericValue, 42.0);
+
+  /* Shrink to 0 elements (NORD == 0, header-only buffer). */
+  QByteArray headerOnly(static_cast<int>(headerBytes), '\0');
+  auto *hdr0 = reinterpret_cast<dbr_time_double *>(headerOnly.data());
+  hdr0->severity = 2; /* Severity change forces immediate delivery. */
+  args.dbr = headerOnly.constData();
+  args.count = 0;
+  manager.valueCallback(args);
+  QTRY_COMPARE(lengths.size(), 3);
+  QCOMPARE(lengths.last(), 0);
+  QVERIFY(channel.cachedData.isArray);
+  QVERIFY(!channel.cachedData.isNumeric);
+
+  /* Also verify header-only DBR_TIME_CHAR with NORD == 0. */
+  SharedChannelManager::SharedChannel charChannel;
+  charChannel.cachedData.nativeElementCount = 64;
+  charChannel.cachedData.nativeFieldType = DBF_CHAR;
+  const size_t charHeaderBytes =
+      dbr_size[DBR_TIME_CHAR] - dbr_value_size[DBR_TIME_CHAR];
+  QByteArray charHdr(static_cast<int>(charHeaderBytes), '\0');
+  event_handler_args charArgs{};
+  charArgs.dbr = charHdr.constData();
+  charArgs.type = DBR_TIME_CHAR;
+  charArgs.count = 0;
+  charArgs.status = ECA_NORMAL;
+  manager.handleValue(&charChannel, charArgs);
+  QVERIFY(charChannel.cachedData.isCharArray);
+  QVERIFY(charChannel.cachedData.isString);
+  QVERIFY(charChannel.cachedData.charArrayValue.isEmpty());
+  QVERIFY(charChannel.cachedData.stringValue.isEmpty());
 }
 
 void TestMemoryGrowth::caPutDeliversUnchangedNextValue()

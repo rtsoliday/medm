@@ -678,27 +678,33 @@ void CartesianPlotRuntime::handleTraceValue(int index, bool isX,
       ? std::min(countFromChannel_, kCartesianPlotMaximumVectorElements)
       : kCartesianPlotMaximumVectorElements;
   QVector<double> values = extractValues(data, maximumValues);
+  const bool isVectorChannel = channel.elementCount > 1;
   if (values.isEmpty()) {
-    return;
-  }
-
-  if (isX) {
-    if (values.size() == 1) {
+    if (!isVectorChannel || !data.isArray) {
+      return;
+    }
+    if (isX) {
+      trace.xVector.clear();
+    } else {
+      trace.yVector.clear();
+    }
+  } else if (isX) {
+    if (isVectorChannel || values.size() > 1) {
+      trace.xVector = values;
+    } else {
       trace.lastXScalar = values.front();
       trace.hasXScalar = true;
-    } else {
-      trace.xVector = values;
     }
   } else {
     trace.lastYTimestampMs = data.hasTimestamp
         ? epicsTimestampToMs(data.timestamp)
         : QDateTime::currentMSecsSinceEpoch();
     trace.hasYTimestamp = true;
-    if (values.size() == 1) {
+    if (isVectorChannel || values.size() > 1) {
+      trace.yVector = values;
+    } else {
       trace.lastYScalar = values.front();
       trace.hasYScalar = true;
-    } else {
-      trace.yVector = values;
     }
   }
 

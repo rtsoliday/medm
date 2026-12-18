@@ -44,7 +44,7 @@ public:
    *
    * @param pvName        PV name to connect to
    * @param requestedType DBR type for subscription (e.g., DBR_TIME_DOUBLE)
-   * @param elementCount  Number of array elements (0 = use native count)
+   * @param elementCount  Number of array elements (0 = dynamic NORD count)
    * @param valueCallback Called when a new value arrives
    * @param connectionCallback Called when connection state changes (optional)
    * @param accessRightsCallback Called when access rights change (optional)

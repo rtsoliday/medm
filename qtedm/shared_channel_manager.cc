@@ -41,11 +41,14 @@ size_t callbackPayloadSize(const event_handler_args &args)
   if (!args.dbr || args.status != ECA_NORMAL) {
     return 0;
   }
-  if (INVALID_DB_REQ(args.type) || args.count <= 0) {
+  if (INVALID_DB_REQ(args.type) || args.count < 0) {
     return kMaximumCallbackPayloadBytes + 1;
   }
   const size_t valueBytes = dbr_value_size[args.type];
   const size_t headerBytes = dbr_size[args.type] - valueBytes;
+  if (args.count == 0) {
+    return headerBytes;
+  }
   if (valueBytes == 0 || static_cast<size_t>(args.count)
       > (kMaximumCallbackPayloadBytes - headerBytes) / valueBytes) {
     return kMaximumCallbackPayloadBytes + 1;
@@ -449,10 +452,11 @@ void SharedChannelManager::subscribeToChannel(SharedChannel *channel)
     return;
   }
 
-  long count = channel->key.elementCount;
-  if (count == 0) {
-    count = std::max<long>(ca_element_count(channel->channelId), 1);
-  }
+  /* Pass 0 directly to ca_create_subscription() so CA v4.13+ servers deliver
+   * the current NORD element count rather than zero-padding to NELM (matching
+   * MEDM's medmAllocateRecordDynamicArrays()). libca automatically falls back
+   * to the native element count for older servers. */
+  const long count = std::max<long>(channel->key.elementCount, 0);
 
   int status = ca_create_subscription(
       channel->key.requestedType,
@@ -1214,6 +1218,9 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
   data.arrayValues.clear();
   data.charArrayValue.clear();
 
+  const bool treatAsArray = args.count > 1
+      || (args.count == 1 && data.nativeElementCount > 1);
+
   switch (args.type) {
   case DBR_TIME_DOUBLE: {
     const auto *val = static_cast<const dbr_time_double *>(args.dbr);
@@ -1221,16 +1228,20 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
     data.status = val->status;
     data.timestamp = val->stamp;
     data.hasTimestamp = true;
-    if (args.count > 1) {
+    if (args.count == 0) {
+      data.isArray = true;
+      data.numericValue = 0.0;
+    } else if (treatAsArray) {
       data.isArray = true;
       data.arrayValues.resize(args.count);
       const double *src = &val->value;
       std::memcpy(data.arrayValues.data(), src, args.count * sizeof(double));
       data.numericValue = val->value;
+      data.isNumeric = true;
     } else {
       data.numericValue = val->value;
+      data.isNumeric = true;
     }
-    data.isNumeric = true;
     break;
   }
   case DBR_TIME_FLOAT: {
@@ -1239,7 +1250,10 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
     data.status = val->status;
     data.timestamp = val->stamp;
     data.hasTimestamp = true;
-    if (args.count > 1) {
+    if (args.count == 0) {
+      data.isArray = true;
+      data.numericValue = 0.0;
+    } else if (treatAsArray) {
       data.isArray = true;
       data.arrayValues.resize(args.count);
       const float *src = &val->value;
@@ -1248,10 +1262,11 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
         dst[i] = static_cast<double>(src[i]);
       }
       data.numericValue = static_cast<double>(val->value);
+      data.isNumeric = true;
     } else {
       data.numericValue = static_cast<double>(val->value);
+      data.isNumeric = true;
     }
-    data.isNumeric = true;
     break;
   }
   case DBR_TIME_LONG: {
@@ -1260,7 +1275,10 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
     data.status = val->status;
     data.timestamp = val->stamp;
     data.hasTimestamp = true;
-    if (args.count > 1) {
+    if (args.count == 0) {
+      data.isArray = true;
+      data.numericValue = 0.0;
+    } else if (treatAsArray) {
       data.isArray = true;
       data.arrayValues.resize(args.count);
       const dbr_long_t *src = &val->value;
@@ -1269,10 +1287,11 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
         dst[i] = static_cast<double>(src[i]);
       }
       data.numericValue = static_cast<double>(val->value);
+      data.isNumeric = true;
     } else {
       data.numericValue = static_cast<double>(val->value);
+      data.isNumeric = true;
     }
-    data.isNumeric = true;
     break;
   }
   case DBR_TIME_SHORT: {
@@ -1281,7 +1300,10 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
     data.status = val->status;
     data.timestamp = val->stamp;
     data.hasTimestamp = true;
-    if (args.count > 1) {
+    if (args.count == 0) {
+      data.isArray = true;
+      data.numericValue = 0.0;
+    } else if (treatAsArray) {
       data.isArray = true;
       data.arrayValues.resize(args.count);
       const dbr_short_t *src = &val->value;
@@ -1290,10 +1312,11 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
         dst[i] = static_cast<double>(src[i]);
       }
       data.numericValue = static_cast<double>(val->value);
+      data.isNumeric = true;
     } else {
       data.numericValue = static_cast<double>(val->value);
+      data.isNumeric = true;
     }
-    data.isNumeric = true;
     break;
   }
   case DBR_TIME_CHAR: {
@@ -1302,7 +1325,11 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
     data.status = val->status;
     data.timestamp = val->stamp;
     data.hasTimestamp = true;
-    if (args.count > 1) {
+    if (args.count == 0) {
+      data.isCharArray = true;
+      data.isString = true;
+      data.numericValue = 0.0;
+    } else if (treatAsArray) {
       /* Treat as char array / string */
       data.isCharArray = true;
       const char *src = reinterpret_cast<const char *>(&val->value);
@@ -1333,11 +1360,16 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
     data.status = val->status;
     data.timestamp = val->stamp;
     data.hasTimestamp = true;
+    if (args.count == 0) {
+      data.isArray = true;
+      data.numericValue = 0.0;
+      break;
+    }
     data.enumValue = val->value;
     data.numericValue = static_cast<double>(val->value);
     data.isEnum = true;
     data.isNumeric = true;
-    if (args.count > 1) {
+    if (treatAsArray) {
       data.isArray = true;
       data.arrayValues.resize(args.count);
       const dbr_enum_t *src = &val->value;
@@ -1359,9 +1391,13 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
     data.status = val->status;
     data.timestamp = val->stamp;
     data.hasTimestamp = true;
+    if (args.count == 0) {
+      data.isArray = true;
+      break;
+    }
     data.stringValue = CaFieldUtils::text(val->value);
     data.isString = true;
-    if (args.count > 1) {
+    if (treatAsArray) {
       data.isArray = true;
       data.stringArrayValue.clear();
       data.stringArrayValue.reserve(static_cast<int>(args.count));

@@ -227,11 +227,11 @@ QColor GraphicShapeElement::effectiveForegroundColor() const
 
 void GraphicShapeElement::applyRuntimeVisibility()
 {
-  if (executeMode_) {
-    const bool visible = designModeVisible_ && runtimeVisible_;
+  const bool visible = executeMode_
+      ? (designModeVisible_ && runtimeVisible_)
+      : designModeVisible_;
+  if (isHidden() == visible) {
     QWidget::setVisible(visible);
-  } else {
-    QWidget::setVisible(designModeVisible_);
   }
 }
 
@@ -266,10 +266,10 @@ void GraphicShapeElement::drawSelectionOutline(QPainter &painter,
 
 void GraphicShapeElement::onExecuteStateApplied()
 {
-  /* Use UpdateCoordinator for throttled updates with adaptive rate control.
-   * This reduces CPU load when PVs update faster than we can paint. */
+  /* Coalesce connection and visibility repaints on the opaque ancestor so a
+   * mass disconnect/reconnect does not trigger O(N^2) sibling walks. */
   if (executeMode_) {
-    UpdateCoordinator::instance().requestUpdate(this);
+    UpdateCoordinator::instance().requestParentUpdate(this, true);
   } else {
     update();
   }

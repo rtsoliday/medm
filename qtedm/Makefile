@@ -296,8 +296,20 @@ $(OBJ_DIR)/moc_memory_tracker.cpp: memory_tracker.h | $(OBJ_DIR)
 
 $(OBJ_DIR)/memory_tracker.$(OBJEXT): $(OBJ_DIR)/moc_memory_tracker.cpp
 
+ifeq ($(OS), Linux)
+  OBJCOPY ?= objcopy
+  QTEDM_SPLIT_DEBUG ?= $(if $(filter 1,$(DEV_BUILD)),0,$(if $(shell command -v $(OBJCOPY) 2>/dev/null),1,0))
+else
+  QTEDM_SPLIT_DEBUG ?= 0
+endif
+
 $(OBJ_DIR)/qtedm$(EXEEXT): $(qtedm_OBJS) $(PROD_DEPS)
 	$(LINKEXE) $(OUTPUTEXE) $(qtedm_OBJS) $(LDFLAGS) $(QTEDM_EXE_HARDEN_LDFLAGS) $(LIB_LINK_DIRS) $(PROD_LIBS) $(PROD_SYS_LIBS)
+ifeq ($(QTEDM_SPLIT_DEBUG),1)
+	$(OBJCOPY) --only-keep-debug $@ $@.debug
+	chmod 644 $@.debug
+	$(OBJCOPY) --strip-debug --add-gnu-debuglink=$@.debug $@
+endif
 
 $(OBJ_DIR)/qtedm-convert$(EXEEXT): $(qtedm_convert_OBJS)
 	$(LINKEXE) $(OUTPUTEXE) $^ $(LDFLAGS)
@@ -649,6 +661,23 @@ qtedm-convert_OBJS = $(qtedm_convert_OBJS)
 qtedm-convert_LIBS =
 BUILD_OBJECTS += $(QTEDM_PCH_FILE) $(foreach test,$(QTEDM_UNIT_TEST_NAMES),$($(test)_OBJS)) $(qtedm_image_compare_OBJS) $(OBJ_DIR)/qtedm_shell_command_helper.$(OBJEXT) $(OBJ_DIR)/plugin_api_discovery_plugin.$(OBJEXT) $(OBJ_DIR)/plugin_api_pv_thumbs_plugin.$(OBJEXT)
 BUILD_GENERATED += $(QTEDM_UNIT_TEST_MOCS) $(addprefix $(OBJ_DIR)/,icons_rcc.cpp help_rcc.cpp demo_rcc.cpp moc_cartesian_plot_element.cpp moc_find_pv_dialog.cpp moc_shared_channel_manager.cpp moc_memory_tracker.cpp plugin_api_discovery_plugin.moc plugin_api_pv_thumbs_plugin.moc)
-BUILD_CONFIG_VARIABLES += QTEDM_PCH QTEDM_PCH_CCFLAGS
+BUILD_CONFIG_VARIABLES += QTEDM_PCH QTEDM_PCH_CCFLAGS QTEDM_SPLIT_DEBUG
 CUSTOM_LINK_PRODUCTS += qtedm qtedm-convert
 include ../Makefile.build
+
+ifeq ($(QTEDM_SPLIT_DEBUG),1)
+.PHONY: install-qtedm-debug clean-qtedm-debug
+install-programs: install-qtedm-debug
+install-qtedm-debug: $(OBJ_DIR)/qtedm$(EXEEXT) | $(BIN_DIR) $(EPICS_BIN_DIR)
+	@if [ -f $(OBJ_DIR)/qtedm$(EXEEXT).debug ]; then \
+	  if ! cmp -s $(OBJ_DIR)/qtedm$(EXEEXT).debug $(BIN_DIR)/qtedm$(EXEEXT).debug; then \
+	    install -m 644 $(OBJ_DIR)/qtedm$(EXEEXT).debug $(BIN_DIR)/qtedm$(EXEEXT).debug; \
+	  fi; \
+	  if [ -n "$(EPICS_BIN_DIR)" ] && ! cmp -s $(OBJ_DIR)/qtedm$(EXEEXT).debug $(EPICS_BIN_DIR)/qtedm$(EXEEXT).debug; then \
+	    install -m 644 $(OBJ_DIR)/qtedm$(EXEEXT).debug $(EPICS_BIN_DIR)/qtedm$(EXEEXT).debug; \
+	  fi; \
+	fi
+distclean: clean-qtedm-debug
+clean-qtedm-debug:
+	rm -f $(BIN_DIR)/qtedm$(EXEEXT).debug $(if $(EPICS_BIN_DIR),$(EPICS_BIN_DIR)/qtedm$(EXEEXT).debug)
+endif

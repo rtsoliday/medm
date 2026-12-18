@@ -237,11 +237,11 @@ PvaBridgeChannel *pvaBridgeCreateChannel(const std::string &rawName,
   channel->impl.pva->pvaProvider = freeze(providers);
 
   ConnectPVA(channel->impl.pva, connectTimeoutSeconds);
-  GetPVAValues(channel->impl.pva);
-  MonitorPVAValues(channel->impl.pva);
-
-  if (channel->impl.pva->isConnected.size() > 0) {
-    channel->impl.cachedData.connected = channel->impl.pva->isConnected[0];
+  if (channel->impl.pva->isConnected.size() > 0
+      && channel->impl.pva->isConnected[0]) {
+    GetPVAValues(channel->impl.pva);
+    MonitorPVAValues(channel->impl.pva);
+    channel->impl.cachedData.connected = true;
   }
   updateAccess(&channel->impl);
   updateCachedData(&channel->impl, false);

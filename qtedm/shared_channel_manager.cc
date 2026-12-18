@@ -34,6 +34,7 @@ constexpr size_t kMaximumCallbackEvents = 4096;
 constexpr size_t kCallbackDrainBatch = 64;
 constexpr size_t kCallbackDrainMaximum = 4096;
 constexpr qint64 kCallbackDrainBudgetMs = 8;
+constexpr qint64 kCallbackLifecycleDrainBudgetMs = 24;
 std::atomic<SharedChannelManager *> gSharedChannelManager{nullptr};
 
 size_t callbackPayloadSize(const event_handler_args &args)
@@ -409,6 +410,7 @@ void SharedChannelManager::destroyChannelIfUnused(SharedChannel *channel)
   instanceIdToChannel_.remove(channel->instanceId);
 
   /* Clean up CA resources */
+  flushDeferredClearSubscriptions();
   ChannelAccessContext *context = ChannelAccessContext::instanceIfExists();
   const bool canUseCa = context && context->isInitialized();
   if (channel->subscriptionId) {
@@ -451,6 +453,7 @@ void SharedChannelManager::subscribeToChannel(SharedChannel *channel)
   if (!channel || channel->subscribed || !channel->channelId) {
     return;
   }
+  flushDeferredClearSubscriptions();
 
   /* Pass 0 directly to ca_create_subscription() so CA v4.13+ servers deliver
    * the current NORD element count rather than zero-padding to NELM (matching
@@ -822,9 +825,11 @@ void SharedChannelManager::drainCallbackEvents()
    * frame. */
   QElapsedTimer budget;
   budget.start();
+  bool drainingLifecycle = false;
   for (size_t index = 0; index < kCallbackDrainMaximum; ++index) {
-    if (index >= kCallbackDrainBatch
-        && budget.elapsed() >= kCallbackDrainBudgetMs) {
+    const qint64 budgetLimitMs = drainingLifecycle
+        ? kCallbackLifecycleDrainBudgetMs : kCallbackDrainBudgetMs;
+    if (index >= kCallbackDrainBatch && budget.elapsed() >= budgetLimitMs) {
       break;
     }
     CallbackEvent event;
@@ -835,6 +840,8 @@ void SharedChannelManager::drainCallbackEvents()
       }
       event = takeOldestForKey(callbackEvents_.begin());
     }
+    drainingLifecycle = (event.kind == CallbackKind::kConnection
+        || event.kind == CallbackKind::kAccessRights);
     switch (event.kind) {
     case CallbackKind::kConnection:
       onConnectionChanged(event.channelInstanceId, event.firstFlag,
@@ -878,6 +885,26 @@ void SharedChannelManager::drainCallbackEvents()
   if (schedule) {
     QMetaObject::invokeMethod(this, [this]() { drainCallbackEvents(); },
         Qt::QueuedConnection);
+  } else {
+    flushDeferredClearSubscriptions();
+  }
+}
+
+void SharedChannelManager::flushDeferredClearSubscriptions()
+{
+  if (deferredClearSubscriptions_.isEmpty()) {
+    return;
+  }
+  QVector<evid> pending;
+  pending.swap(deferredClearSubscriptions_);
+  ChannelAccessContext *context = ChannelAccessContext::instanceIfExists();
+  if (!context || !context->isInitialized()) {
+    return;
+  }
+  for (evid id : std::as_const(pending)) {
+    if (id) {
+      ca_clear_subscription(id);
+    }
   }
 }
 
@@ -1127,12 +1154,15 @@ void SharedChannelManager::handleConnection(SharedChannel *channel, bool connect
      * delivered even when it equals the last value from the old circuit. */
     channel->lastNotifiedSeverity = -1;
     channel->subscribed = false;
+    /* Defer ca_clear_subscription() until the disconnect storm drains so
+     * thousands of simultaneous disconnects do not contend on libca's lock
+     * while the CA thread is still queueing disconnect callbacks. */
     if (channel->subscriptionId) {
-      ca_clear_subscription(channel->subscriptionId);
+      deferredClearSubscriptions_.append(channel->subscriptionId);
       channel->subscriptionId = nullptr;
     }
     if (channel->controlSubscriptionId) {
-      ca_clear_subscription(channel->controlSubscriptionId);
+      deferredClearSubscriptions_.append(channel->controlSubscriptionId);
       channel->controlSubscriptionId = nullptr;
     }
   }
@@ -1984,6 +2014,7 @@ void SharedChannelManager::shutdown()
   deferredDeliveryDueMs_ = -1;
   flushScheduled_ = false;
 
+  flushDeferredClearSubscriptions();
   ChannelAccessContext *context = ChannelAccessContext::instanceIfExists();
   const bool canUseCa = context && context->isInitialized();
   for (auto *channel : channels_) {

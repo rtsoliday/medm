@@ -49,7 +49,7 @@ struct PvaBridgeChannel;
  * its channel at once, so it waits the full second; a display subscription
  * waits briefly, and a channel that answers later is picked up by polling. */
 constexpr double kPvaBridgeConnectTimeoutSeconds = 1.0;
-constexpr double kPvaBridgeSubscribeConnectTimeoutSeconds = 0.1;
+constexpr double kPvaBridgeSubscribeConnectTimeoutSeconds = 0.001;
 
 PvaBridgeChannel *pvaBridgeCreateChannel(const std::string &rawName,
     const std::string &pvName, long requestedType, long elementCount,

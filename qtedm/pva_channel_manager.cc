@@ -131,6 +131,14 @@ SubscriptionHandle PvaChannelManager::subscribe(
 
   if (channel->connected) {
     scheduleInitialDelivery(subId);
+  } else if (!initialPollScheduled_) {
+    initialPollScheduled_ = true;
+    QTimer::singleShot(20, this, [this]() {
+      initialPollScheduled_ = false;
+      if (!shutdownComplete_) {
+        pollChannels();
+      }
+    });
   }
 
   if (!pollTimer_.isActive()) {

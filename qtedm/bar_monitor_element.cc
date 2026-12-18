@@ -332,7 +332,7 @@ void BarMonitorElement::setRuntimeConnected(bool connected)
   }
   applyMedmMinimumSize();
   if (executeMode_) {
-    update();
+    UpdateCoordinator::instance().requestParentUpdate(this, true);
   }
 }
 
@@ -344,7 +344,7 @@ void BarMonitorElement::setRuntimeSeverity(short severity)
   }
   runtimeSeverity_ = clamped;
   if (executeMode_ && colorMode_ == TextColorMode::kAlarm) {
-    update();
+    UpdateCoordinator::instance().requestParentUpdate(this, true);
   }
 }
 

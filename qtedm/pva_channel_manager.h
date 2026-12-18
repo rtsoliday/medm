@@ -142,5 +142,6 @@ private:
   QElapsedTimer statsTimer_;
   QElapsedTimer deliveryTimer_;
   QTimer pollTimer_;
+  bool initialPollScheduled_ = false;
   bool shutdownComplete_ = false;
 };

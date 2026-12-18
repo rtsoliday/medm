@@ -192,6 +192,7 @@ private:
   /* Deferred flush mechanism - batches CA operations to avoid blocking */
   void scheduleDeferredFlush();
   void performDeferredFlush();
+  void flushDeferredClearSubscriptions();
   void scheduleConnectionCompletionReport();
   void reportConnectionCompletion();
 
@@ -244,6 +245,7 @@ private:
   QHash<SharedChannelKey, SharedChannel *> channels_;
   QHash<quint64, SharedChannel *> instanceIdToChannel_;
   bool flushScheduled_ = false;
+  QVector<evid> deferredClearSubscriptions_;
   QHash<quint64, SharedChannel *> subscriptionToChannel_;
   int connectedChannelCount_ = 0;
   quint64 nextChannelInstanceId_ = 1;

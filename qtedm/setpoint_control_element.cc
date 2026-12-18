@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QFontMetrics>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -814,10 +815,42 @@ void SetpointControlElement::paintEvent(QPaintEvent *event)
   painter.drawRect(rect().adjusted(0, 0, -1, -1));
 }
 
+void SetpointControlElement::keyPressEvent(QKeyEvent *event)
+{
+  if (event && executeMode_ && qtedmSpinBox_
+      && (event->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
+    if (event->key() == Qt::Key_Up) {
+      stepBy(1);
+      event->accept();
+      return;
+    }
+    if (event->key() == Qt::Key_Down) {
+      stepBy(-1);
+      event->accept();
+      return;
+    }
+  }
+  QWidget::keyPressEvent(event);
+}
+
 bool SetpointControlElement::eventFilter(QObject *watched, QEvent *event)
 {
   if (!event) {
     return QObject::eventFilter(watched, event);
+  }
+  if (watched == setpointEdit_ && executeMode_ && qtedmSpinBox_
+      && event->type() == QEvent::KeyPress) {
+    auto *keyEvent = static_cast<QKeyEvent *>(event);
+    if ((keyEvent->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
+      if (keyEvent->key() == Qt::Key_Up) {
+        stepBy(1);
+        return true;
+      }
+      if (keyEvent->key() == Qt::Key_Down) {
+        stepBy(-1);
+        return true;
+      }
+    }
   }
   if (watched == setpointEdit_ && executeMode_
       && event->type() == QEvent::FocusOut && dirty_) {

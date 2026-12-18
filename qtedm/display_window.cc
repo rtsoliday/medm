@@ -1216,6 +1216,7 @@ void DisplayWindow::ungroupSelectedElements()
       child->setParent(displayArea_);
       child->setGeometry(newGeometry);
       child->show();
+      markWidgetGeometryEdited(child);
       insertElementInStack(insertIndex, child);
       if (!compositeRules.isEmpty()) {
         QtedmRuleSet mergedRules = propertyRuleSets_.value(child);
@@ -23863,6 +23864,47 @@ void DisplayWindow::writeWidgetAdl(QTextStream &stream, QWidget *widget,
         widgetGeometryForSerialization(target));
   };
 
+  auto parentDisplayOffset = [this](const QWidget *target) {
+    QPoint offset;
+    if (!target || !displayArea_) {
+      return offset;
+    }
+    const QWidget *parent = target->parentWidget();
+    while (parent && parent != displayArea_) {
+      offset += parent->pos();
+      parent = parent->parentWidget();
+    }
+    return offset;
+  };
+
+  auto serializedPoints = [this, &parentDisplayOffset](const QWidget *target,
+      const QVector<QPoint> &currentLocalPoints) {
+    QVector<QPoint> points = currentLocalPoints;
+    QPoint translation = parentDisplayOffset(target);
+    auto pointsIt = originalPolylinePoints_.find(target);
+    if (pointsIt != originalPolylinePoints_.end()
+        && !widgetGeometryEdited(target)) {
+      points = pointsIt.value();
+      /* CompositeElement::expandToFitChildren() can shift a composite and its
+       * children equally in opposite directions so display positions stay
+       * invariant while child local positions change from the pre-expand
+       * coordinate frame stored in originalPolylinePoints_. */
+      if (!currentLocalPoints.isEmpty() && !points.isEmpty()) {
+        const QPoint currentTopLeft =
+            QPolygon(currentLocalPoints).boundingRect().topLeft();
+        const QPoint originalTopLeft =
+            QPolygon(points).boundingRect().topLeft();
+        translation += currentTopLeft - originalTopLeft;
+      }
+    }
+    if (!translation.isNull()) {
+      for (QPoint &point : points) {
+        point += translation;
+      }
+    }
+    return points;
+  };
+
   if (auto *plugin = dynamic_cast<PluginElement *>(widget)) {
     PluginElement::writeAdlNode(stream,
         plugin->toAdlNode(serializedGeometry(plugin)), level);
@@ -25337,12 +25379,8 @@ void DisplayWindow::writeWidgetAdl(QTextStream &stream, QWidget *widget,
     AdlWriter::writeDynamicAttributeSection(stream, next,
       line->colorMode(), line->visibilityMode(),
       line->visibilityCalc(), lineChannels);
-    QVector<QPoint> points = line->absolutePoints();
-    auto pointsIt = originalPolylinePoints_.find(line);
-    if (pointsIt != originalPolylinePoints_.end()
-        && !widgetGeometryEdited(line)) {
-      points = pointsIt.value();
-    }
+    const QVector<QPoint> points = serializedPoints(line,
+        line->absolutePoints());
     if (points.size() >= 2) {
       AdlWriter::writePointsSection(stream, next, points);
     }
@@ -25364,12 +25402,8 @@ void DisplayWindow::writeWidgetAdl(QTextStream &stream, QWidget *widget,
     AdlWriter::writeDynamicAttributeSection(stream, next,
         polyline->colorMode(), polyline->visibilityMode(),
         polyline->visibilityCalc(), polylineChannels);
-    QVector<QPoint> points = polyline->absolutePoints();
-    auto pointsIt = originalPolylinePoints_.find(polyline);
-    if (pointsIt != originalPolylinePoints_.end()
-        && !widgetGeometryEdited(polyline)) {
-      points = pointsIt.value();
-    }
+    const QVector<QPoint> points = serializedPoints(polyline,
+        polyline->absolutePoints());
     AdlWriter::writePointsSection(stream, next, points);
     AdlWriter::writeIndentedLine(stream, level, QStringLiteral("}"));
     return;
@@ -25388,12 +25422,8 @@ void DisplayWindow::writeWidgetAdl(QTextStream &stream, QWidget *widget,
     AdlWriter::writeDynamicAttributeSection(stream, next,
         polygon->colorMode(), polygon->visibilityMode(),
         polygon->visibilityCalc(), polygonChannels);
-    QVector<QPoint> points = polygon->absolutePoints();
-    auto pointsIt = originalPolylinePoints_.find(polygon);
-    if (pointsIt != originalPolylinePoints_.end()
-        && !widgetGeometryEdited(polygon)) {
-      points = pointsIt.value();
-    }
+    const QVector<QPoint> points = serializedPoints(polygon,
+        polygon->absolutePoints());
     AdlWriter::writePointsSection(stream, next, points);
     AdlWriter::writeIndentedLine(stream, level, QStringLiteral("}"));
     return;

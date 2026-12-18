@@ -285,6 +285,8 @@ private slots:
   void spinBoxStepsInItsFormat_data();
   void spinBoxStepsInItsFormat();
   void spinBoxStepsNeedValueWithinLimits();
+  void spinBoxArrowKeysStepValue();
+  void compositePolyPointsSaveInDisplayCoordinates();
   void symbolMappingLayoutAndDefaults();
   void inlineColorMapsSurviveRenderingSaveAndUndo();
   void invalidInlineColorMapPreservesLoadedDisplay();
@@ -7643,6 +7645,249 @@ void TestObserveOnlyControls::relatedDisplayLabelPadding()
     QVERIFY(textLeft(QStringLiteral("Label      ")) < plain);
     QVERIFY(textLeft(QStringLiteral("      Label")) > plain);
     QVERIFY(std::abs(textLeft(QStringLiteral("   Label   ")) - plain) <= 1);
+  }
+}
+
+void TestObserveOnlyControls::spinBoxArrowKeysStepValue()
+{
+  const QString name = QStringLiteral("__test:spinbox_arrow_keys");
+  auto &soft = SoftPvRegistry::instance();
+  soft.registerName(name, true);
+  registeredNames_.append(name);
+  soft.setConnected(name, true);
+  soft.setControlInfo(name, 0.0, 10.0, 1);
+  soft.publishValue(name, 5.0);
+
+  SetpointControlElement element;
+  element.resize(260, 40);
+  element.setQtedmSpinBox(true);
+  element.setStepSize(0.5);
+  element.setSetpointChannel(name);
+  element.setShowReadback(false);
+  element.setExecuteMode(true);
+  SetpointControlRuntime runtime(&element);
+  runtime.start();
+  element.show();
+
+  auto *edit = element.findChild<QLineEdit *>();
+  QVERIFY(edit);
+  QTRY_VERIFY(!edit->isReadOnly());
+  QTRY_COMPARE(element.runtimeSetpointValue(), 5.0);
+
+  SoftPvInfoSnapshot snapshot;
+  QTest::keyClick(edit, Qt::Key_Up);
+  QVERIFY(soft.infoSnapshot(name, snapshot));
+  QCOMPARE(snapshot.value, 5.5);
+
+  QTest::keyClick(edit, Qt::Key_Up, Qt::KeypadModifier);
+  QVERIFY(soft.infoSnapshot(name, snapshot));
+  QCOMPARE(snapshot.value, 6.0);
+
+  QTest::keyClick(edit, Qt::Key_Down);
+  QVERIFY(soft.infoSnapshot(name, snapshot));
+  QCOMPARE(snapshot.value, 5.5);
+
+  /* Modifiers (Shift selection, Ctrl/Alt shortcuts) must not step. */
+  QTest::keyClick(edit, Qt::Key_Up, Qt::ShiftModifier);
+  QTest::keyClick(edit, Qt::Key_Down, Qt::ControlModifier);
+  QVERIFY(soft.infoSnapshot(name, snapshot));
+  QCOMPARE(snapshot.value, 5.5);
+
+  /* Direct key press on the spinbox container itself also steps. */
+  QTest::keyClick(&element, Qt::Key_Up);
+  QVERIFY(soft.infoSnapshot(name, snapshot));
+  QCOMPARE(snapshot.value, 6.0);
+
+  /* Clamp at high limit. */
+  soft.publishValue(name, 9.8);
+  QTRY_COMPARE(element.runtimeSetpointValue(), 9.8);
+  QTest::keyClick(edit, Qt::Key_Up);
+  QVERIFY(soft.infoSnapshot(name, snapshot));
+  QCOMPARE(snapshot.value, 10.0);
+
+  /* Read-only access must block arrow-key stepping. */
+  element.setSetpointWriteAccess(false);
+  QVERIFY(!element.runtimeWriteAccess());
+  QTest::keyClick(edit, Qt::Key_Down);
+  QTest::keyClick(&element, Qt::Key_Down);
+  QVERIFY(soft.infoSnapshot(name, snapshot));
+  QCOMPARE(snapshot.value, 10.0);
+
+  /* Regular setpoint control (not qtedm_spinbox) must not step on arrows. */
+  SetpointControlElement plain;
+  plain.setQtedmSpinBox(false);
+  plain.setStepSize(1.0);
+  plain.setSetpointChannel(QStringLiteral("__test:setpoint:plain_arrows"));
+  QStringList plainSent;
+  plain.setActivationCallback([&plainSent](const QString &value) {
+    plainSent.append(value);
+  });
+  plain.setExecuteMode(true);
+  plain.setSetpointConnected(true);
+  plain.setSetpointWriteAccess(true);
+  plain.setSetpointValue(5.0, QStringLiteral("5"));
+  auto *plainEdit = plain.findChild<QLineEdit *>();
+  QVERIFY(plainEdit);
+  QTest::keyClick(plainEdit, Qt::Key_Up);
+  QTest::keyClick(plainEdit, Qt::Key_Down);
+  QVERIFY(plainSent.isEmpty());
+}
+
+void TestObserveOnlyControls::compositePolyPointsSaveInDisplayCoordinates()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const QString sourcePath = directory.filePath(QStringLiteral("comp_poly.adl"));
+  const QString savedPath = directory.filePath(QStringLiteral("saved.adl"));
+  const QString movedPath = directory.filePath(QStringLiteral("moved.adl"));
+  const QString ungroupedPath =
+      directory.filePath(QStringLiteral("ungrouped.adl"));
+
+  QFile sourceFile(sourcePath);
+  QVERIFY(sourceFile.open(QIODevice::WriteOnly | QIODevice::Text));
+  sourceFile.write(
+      "file { name=\"comp_poly.adl\" version=030117 }\n"
+      "display { object { x=0 y=0 width=500 height=450 } clr=14 bclr=4 }\n"
+      "\"color map\" { ncolors=15 colors { ffffff, ececec, dadada, c8c8c8, "
+      "bbbbbb, aeaeae, 9e9e9e, 919191, 858585, 787878, 696969, 5a5a5a, "
+      "464646, 2d2d2d, 000000 } }\n"
+      "composite {\n"
+      "  object { x=214 y=95 width=200 height=300 }\n"
+      "  \"composite name\"=\"\"\n"
+      "  children {\n"
+      "    rectangle { object { x=200 y=90 width=10 height=10 } "
+      "\"basic attribute\" { clr=14 } }\n"
+      "    polyline {\n"
+      "      object { x=214 y=95 width=1 height=294 }\n"
+      "      \"basic attribute\" { clr=14 style=\"dash\" }\n"
+      "      points { (214,95) (214,388) }\n"
+      "    }\n"
+      "    polyline {\n"
+      "      object { x=220 y=110 width=60 height=40 }\n"
+      "      \"basic attribute\" { clr=14 width=5 }\n"
+      "      points { (220,110) (280,150) }\n"
+      "    }\n"
+      "    polyline {\n"
+      "      object { x=230 y=160 width=40 height=30 }\n"
+      "      \"basic attribute\" { clr=14 }\n"
+      "      points { (230,160) (250,190) (270,160) }\n"
+      "    }\n"
+      "    polygon {\n"
+      "      object { x=240 y=200 width=40 height=40 }\n"
+      "      \"basic attribute\" { clr=14 fill=\"outline\" width=3 }\n"
+      "      points { (240,200) (280,220) (260,240) }\n"
+      "    }\n"
+      "    composite {\n"
+      "      object { x=300 y=150 width=80 height=80 }\n"
+      "      \"composite name\"=\"nested\"\n"
+      "      children {\n"
+      "        polyline {\n"
+      "          object { x=305 y=155 width=30 height=20 }\n"
+      "          \"basic attribute\" { clr=14 }\n"
+      "          points { (305,155) (335,175) }\n"
+      "        }\n"
+      "        polygon {\n"
+      "          object { x=310 y=180 width=40 height=30 }\n"
+      "          \"basic attribute\" { clr=14 }\n"
+      "          points { (310,180) (350,180) (330,210) }\n"
+      "        }\n"
+      "      }\n"
+      "    }\n"
+      "  }\n"
+      "}\n");
+  sourceFile.close();
+
+  auto state = std::make_shared<DisplayState>();
+  state->editMode = true;
+  DisplayWindow window(QApplication::palette(), QApplication::palette(),
+      QApplication::font(), QApplication::font(), state);
+  window.setAttribute(Qt::WA_DeleteOnClose, false);
+
+  auto collectPointSets = [&window](const QString &path) {
+    QList<QVector<QPoint>> sets;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+      return sets;
+    }
+    QString parseError;
+    const auto doc = AdlParser::parse(QString::fromLatin1(file.readAll()),
+        &parseError);
+    if (!doc) {
+      return sets;
+    }
+    std::function<void(const AdlNode &)> walk = [&](const AdlNode &node) {
+      if (node.name == QStringLiteral("polyline")
+          || node.name == QStringLiteral("polygon")) {
+        sets.append(window.parsePolylinePoints(node));
+      }
+      for (const auto &child : node.children) {
+        walk(child);
+      }
+    };
+    walk(*doc);
+    return sets;
+  };
+
+  const QList<QVector<QPoint>> expected = {
+      {QPoint(214, 95), QPoint(214, 388)},
+      {QPoint(220, 110), QPoint(280, 150)},
+      {QPoint(230, 160), QPoint(250, 190), QPoint(270, 160)},
+      {QPoint(240, 200), QPoint(280, 220), QPoint(260, 240)},
+      {QPoint(305, 155), QPoint(335, 175)},
+      {QPoint(310, 180), QPoint(350, 180), QPoint(330, 210)},
+  };
+
+  QString error;
+  QVERIFY2(window.loadFromFile(sourcePath, &error), qPrintable(error));
+  QVERIFY(window.writeAdlFile(savedPath));
+  QCOMPARE(collectPointSets(savedPath), expected);
+
+  /* Reloading and saving again must remain idempotent. */
+  DisplayWindow reloaded(QApplication::palette(), QApplication::palette(),
+      QApplication::font(), QApplication::font(), state);
+  reloaded.setAttribute(Qt::WA_DeleteOnClose, false);
+  QVERIFY2(reloaded.loadFromFile(savedPath, &error), qPrintable(error));
+  const QString resavedPath =
+      directory.filePath(QStringLiteral("resaved.adl"));
+  QVERIFY(reloaded.writeAdlFile(resavedPath));
+  QCOMPARE(collectPointSets(resavedPath), expected);
+
+  /* Moving the top-level composite must translate every descendant's points. */
+  CompositeElement *outer = nullptr;
+  for (CompositeElement *candidate : window.compositeElements_) {
+    if (candidate && candidate->parentWidget() == window.displayArea_) {
+      outer = candidate;
+      break;
+    }
+  }
+  QVERIFY(outer);
+  const QPoint delta(30, 20);
+  outer->move(outer->pos() + delta);
+  window.markWidgetGeometryEdited(outer);
+  QVERIFY(window.writeAdlFile(movedPath));
+
+  QList<QVector<QPoint>> expectedMoved = expected;
+  for (auto &pts : expectedMoved) {
+    for (QPoint &pt : pts) {
+      pt += delta;
+    }
+  }
+  QCOMPARE(collectPointSets(movedPath), expectedMoved);
+
+  /* Ungrouping the composite must preserve display-absolute points on save. */
+  window.selectCompositeElement(outer);
+  window.ungroupSelectedElements();
+  QVERIFY(window.writeAdlFile(ungroupedPath));
+  const QList<QVector<QPoint>> ungroupedSets = collectPointSets(ungroupedPath);
+  QCOMPARE(ungroupedSets.size(), expectedMoved.size());
+  for (int i = 0; i < expectedMoved.size(); ++i) {
+    /* PolygonElement closes its unclosed vertex list once edited/ungrouped. */
+    const auto &actual = ungroupedSets.at(i);
+    const auto &want = expectedMoved.at(i);
+    QVERIFY(actual.size() >= want.size());
+    for (int j = 0; j < want.size(); ++j) {
+      QCOMPARE(actual.at(j), want.at(j));
+    }
   }
 }
 

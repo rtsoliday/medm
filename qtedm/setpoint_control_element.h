@@ -13,6 +13,7 @@
 class QLabel;
 class QLineEdit;
 class QEvent;
+class QKeyEvent;
 class QPaintEvent;
 class QResizeEvent;
 class QTimer;
@@ -119,6 +120,7 @@ public:
 protected:
   void resizeEvent(QResizeEvent *event) override;
   void paintEvent(QPaintEvent *event) override;
+  void keyPressEvent(QKeyEvent *event) override;
 
 private:
   bool eventFilter(QObject *watched, QEvent *event) override;

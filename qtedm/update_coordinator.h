@@ -45,8 +45,10 @@ public:
       const QRegion &dirtyRegion = QRegion());
 
   /* Combine child damage on the parent, without delaying alarms until
-   * the next adaptive tick. Requires a non-opaque child. */
-  void requestParentUpdate(QWidget *child);
+   * the next adaptive tick. Requires a non-opaque child. Pass urgent=true
+   * for alarms or disconnects so they flush within the short burst window
+   * even while routine high-rate updates are paced. */
+  void requestParentUpdate(QWidget *child, bool urgent = false);
 
   /**
    * @brief Run an action at the next tick instead of now.
@@ -96,18 +98,28 @@ private:
   UpdateCoordinator &operator=(const UpdateCoordinator &) = delete;
 
   void processPendingUpdates();
+  void flushPendingParents();
+  void scheduleParentFlush();
 
 private:
   struct PendingUpdate
   {
     QPointer<QWidget> widget;
     QRegion dirtyRegion;
+    QRect dirtyBounds;
+    int childUpdateCount = 0;
     bool fullUpdate = false;
+    bool collapsedToBounds = false;
+    bool urgent = false;
+    qint64 dueMs = 0;
   };
 
   QTimer *timer_ = nullptr;
+  QTimer *parentFlushTimer_ = nullptr;
+  qint64 parentFlushDeadlineMs_ = 0;
   QHash<QWidget *, PendingUpdate> pendingWidgets_;
   QHash<QWidget *, PendingUpdate> pendingParents_;
+  QHash<QWidget *, qint64> lastParentFlushMs_;
   QHash<const void *, std::function<void()>> pendingActions_;
   int baseIntervalMs_ = 100;     // Base interval (10Hz, as MEDM)
   int currentIntervalMs_ = 100;  // Current interval (may be increased by throttling)

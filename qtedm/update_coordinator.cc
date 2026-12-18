@@ -18,12 +18,21 @@ UpdateCoordinator::UpdateCoordinator()
   QObject::connect(timer_, &QTimer::timeout, [this]() {
     processPendingUpdates();
   });
+  parentFlushTimer_ = new QTimer();
+  parentFlushTimer_->setSingleShot(true);
+  QObject::connect(parentFlushTimer_, &QTimer::timeout, [this]() {
+    flushPendingParents();
+  });
   elapsedTimer_.start();
   timer_->start();
 }
 
 UpdateCoordinator::~UpdateCoordinator()
 {
+  if (parentFlushTimer_) {
+    parentFlushTimer_->stop();
+    delete parentFlushTimer_;
+  }
   if (timer_) {
     timer_->stop();
     delete timer_;
@@ -57,10 +66,16 @@ void UpdateCoordinator::requestUpdate(QWidget *widget,
 }
 
 /* Each dirty child otherwise makes Qt walk the siblings above it. On a
- * dense display that can dominate a frame. Mark the common parent once
- * per burst so Qt composites all layers in order, including overlays. */
-void UpdateCoordinator::requestParentUpdate(QWidget *child)
+ * dense display that can dominate a frame. Mark the common opaque ancestor
+ * once per burst so Qt composites all layers in order, including overlays.
+ * Routine high-rate updates on the same parent are paced at 10 Hz (100 ms,
+ * matching MEDM) while urgent alarm/disconnect updates flush within the 8 ms
+ * burst window. */
+void UpdateCoordinator::requestParentUpdate(QWidget *child, bool urgent)
 {
+  if (!child) {
+    return;
+  }
   QWidget *parent = child->parentWidget();
   if (!parent || child->isWindow() || child->autoFillBackground()
       || child->testAttribute(Qt::WA_OpaquePaintEvent)) {
@@ -70,29 +85,134 @@ void UpdateCoordinator::requestParentUpdate(QWidget *child)
   if (!child->isVisible()) {
     return;
   }
-  if (pendingParents_.isEmpty()) {
-    /* Allow one CA drain budget for adjacent updates to arrive. */
-    constexpr int burstIntervalMs = 8;
-    QTimer::singleShot(burstIntervalMs, timer_, [this]() {
-      QHash<QWidget *, PendingUpdate> updates;
-      updates.swap(pendingParents_);
-      for (const auto &pending : updates) {
-        if (pending.widget) {
-          pending.widget->update(pending.dirtyRegion);
-        }
-      }
-    });
+
+  /* Walk through transparent non-window containers (such as CompositeElement)
+   * so all children across composites merge into a single ancestor repaint. */
+  QRect rect = child->geometry();
+  while (parent->parentWidget() && !parent->isWindow()
+      && !parent->autoFillBackground()
+      && !parent->testAttribute(Qt::WA_OpaquePaintEvent)) {
+    rect = rect.intersected(parent->rect());
+    if (rect.isEmpty()) {
+      return;
+    }
+    rect.translate(parent->pos());
+    parent = parent->parentWidget();
   }
+
+  constexpr qint64 kUrgentBurstMs = 8;
+  constexpr qint64 kDenseParentIntervalMs = 100;
+  const qint64 nowMs = elapsedTimer_.elapsed();
+  const qint64 lastFlushMs = lastParentFlushMs_.value(parent, -kDenseParentIntervalMs);
+  qint64 dueMs = nowMs + kUrgentBurstMs;
+  if (!urgent && (nowMs - lastFlushMs) < kDenseParentIntervalMs) {
+    dueMs = std::max(dueMs, lastFlushMs + kDenseParentIntervalMs);
+  }
+
   auto &pending = pendingParents_[parent];
   if (!pending.widget) {
     pending.widget = parent;
     pending.dirtyRegion = QRegion();
+    pending.dirtyBounds = QRect();
+    pending.childUpdateCount = 0;
+    pending.collapsedToBounds = false;
+    pending.urgent = urgent;
+    pending.dueMs = dueMs;
+  } else {
+    pending.urgent = pending.urgent || urgent;
+    pending.dueMs = std::min(pending.dueMs, dueMs);
   }
-  pending.dirtyRegion |= child->geometry();
-  /* Bound the cost of region unions on screens with thousands of PVs. */
-  constexpr int maxRectangles = 128;
-  if (pending.dirtyRegion.rectCount() > maxRectangles) {
-    pending.dirtyRegion = pending.dirtyRegion.boundingRect();
+  ++pending.childUpdateCount;
+  if (pending.collapsedToBounds) {
+    pending.dirtyBounds |= rect;
+  } else {
+    /* On dense contiguous grids QRegion merges adjacent rects into 1-2 bands
+     * so rectCount() stays small while operator|= still reallocates on every
+     * child. Collapse to a bounding rect once a burst exceeds 64 children. */
+    constexpr int maxChildUnions = 64;
+    if (pending.childUpdateCount > maxChildUnions) {
+      pending.dirtyBounds = pending.dirtyRegion.boundingRect() | rect;
+      pending.dirtyRegion = QRegion();
+      pending.collapsedToBounds = true;
+    } else {
+      pending.dirtyRegion |= rect;
+      if (pending.dirtyRegion.rectCount() > maxChildUnions) {
+        pending.dirtyBounds = pending.dirtyRegion.boundingRect();
+        pending.dirtyRegion = QRegion();
+        pending.collapsedToBounds = true;
+      }
+    }
+  }
+  if (!parentFlushTimer_->isActive() || pending.dueMs < parentFlushDeadlineMs_) {
+    scheduleParentFlush();
+  }
+}
+
+void UpdateCoordinator::scheduleParentFlush()
+{
+  if (!parentFlushTimer_ || pendingParents_.isEmpty()) {
+    return;
+  }
+  qint64 earliestDueMs = -1;
+  for (auto it = pendingParents_.constBegin(); it != pendingParents_.constEnd(); ++it) {
+    const qint64 due = it.value().dueMs;
+    if (earliestDueMs < 0 || due < earliestDueMs) {
+      earliestDueMs = due;
+    }
+  }
+  if (earliestDueMs < 0) {
+    return;
+  }
+  if (parentFlushTimer_->isActive() && parentFlushDeadlineMs_ <= earliestDueMs) {
+    return;
+  }
+  const qint64 nowMs = elapsedTimer_.elapsed();
+  const int delayMs = static_cast<int>(std::max<qint64>(0, earliestDueMs - nowMs));
+  parentFlushDeadlineMs_ = earliestDueMs;
+  parentFlushTimer_->start(delayMs);
+}
+
+void UpdateCoordinator::flushPendingParents()
+{
+  parentFlushDeadlineMs_ = 0;
+  if (pendingParents_.isEmpty()) {
+    return;
+  }
+  const qint64 nowMs = elapsedTimer_.elapsed();
+  constexpr qint64 kSlackMs = 2;
+  QHash<QWidget *, PendingUpdate> dueNow;
+  for (auto it = pendingParents_.begin(); it != pendingParents_.end(); ) {
+    if (!it.value().widget) {
+      lastParentFlushMs_.remove(it.key());
+      it = pendingParents_.erase(it);
+    } else if (it.value().dueMs <= nowMs + kSlackMs) {
+      dueNow.insert(it.key(), it.value());
+      it = pendingParents_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  /* Prune expired parent flush timestamps so closed displays never accumulate. */
+  constexpr qint64 kExpireMs = 200;
+  for (auto it = lastParentFlushMs_.begin(); it != lastParentFlushMs_.end(); ) {
+    if ((nowMs - it.value()) > kExpireMs) {
+      it = lastParentFlushMs_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  for (auto it = dueNow.constBegin(); it != dueNow.constEnd(); ++it) {
+    if (QWidget *parent = it.value().widget.data()) {
+      lastParentFlushMs_.insert(it.key(), nowMs);
+      if (it.value().collapsedToBounds) {
+        parent->update(it.value().dirtyBounds);
+      } else {
+        parent->update(it.value().dirtyRegion);
+      }
+    }
+  }
+  if (!pendingParents_.isEmpty()) {
+    scheduleParentFlush();
   }
 }
 

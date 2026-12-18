@@ -17,5 +17,6 @@ enum class WidgetDMAliasMode {
 };
 
 void setWidgetDMAliasMode(WidgetDMAliasMode mode);
+WidgetDMAliasMode widgetDMAliasMode();
 
 } // namespace LegacyFonts

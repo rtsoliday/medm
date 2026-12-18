@@ -62,6 +62,9 @@ private:
   short lastEnumValue_ = 0;
   short lastSeverity_ = 0;
   short channelPrecision_ = -1;
+  bool controlInfoApplied_ = false;
+  double lastLopr_ = 0.0;
+  double lastHopr_ = 0.0;
   QStringList enumStrings_;
   bool initialUpdateTracked_ = false;
 };

@@ -1,16 +1,21 @@
 #pragma once
 
 #include <array>
+#include <optional>
 
 #include <QColor>
+#include <QFontMetrics>
+#include <QGlyphRun>
 #include <QLabel>
 #include <QString>
 
 #include "monitor_properties.h"
 #include "text_properties.h"
 
+class QEvent;
 class QResizeEvent;
 class QPaintEvent;
+struct TextMonitorAsciiGlyphTable;
 
 class TextMonitorElement : public QLabel
 {
@@ -65,12 +70,15 @@ public:
   void setExecuteMode(bool execute);
   bool isExecuteMode() const;
 
+  QString text() const;
+
   void setRuntimeText(const QString &text);
   void setRuntimeConnected(bool connected);
   void setRuntimeSeverity(short severity);
   void setRuntimeLimits(double low, double high);
 
 protected:
+  void changeEvent(QEvent *event) override;
   void resizeEvent(QResizeEvent *event) override;
   void paintEvent(QPaintEvent *event) override;
 
@@ -78,6 +86,8 @@ private:
   void updateSelectionVisual();
   void applyPaletteColors();
   void updateFontForGeometry();
+  void updateActiveFontForRuntimeText();
+  void rebuildCachedGlyphRun() const;
   QColor defaultForegroundColor() const;
   QColor defaultBackgroundColor() const;
   QColor effectiveForegroundColor() const;
@@ -103,5 +113,23 @@ private:
   double runtimeHigh_ = 1.0;
   short runtimeSeverity_ = 0;
   QString designModeText_;
+  QString runtimeText_;
   QFont baseFontForExecuteMode_;  /* Stored base font calculated from "9.876543" */
+  std::optional<QFontMetrics> baseFontMetrics_;
+  int baseFontIndex_ = -1;
+  int baseFontAscent_ = 0;
+  int baseFontHeight_ = 0;
+  const TextMonitorAsciiGlyphTable *baseGlyphTable_ = nullptr;
+  QFont activeFont_;
+  int activeFontAscent_ = 0;
+  int activeFontHeight_ = 0;
+  const TextMonitorAsciiGlyphTable *activeGlyphTable_ = nullptr;
+  mutable int runtimeTextWidth_ = 0;
+  mutable bool runtimeTextWidthValid_ = false;
+  mutable QGlyphRun cachedGlyphRun_;
+  mutable const TextMonitorAsciiGlyphTable *cachedGlyphRunTable_ = nullptr;
+  mutable QVector<quint32> cachedGlyphIndexes_;
+  mutable QVector<QPointF> cachedGlyphPositions_;
+  mutable bool cachedGlyphRunValid_ = false;
+  mutable bool cachedGlyphRunDirty_ = true;
 };

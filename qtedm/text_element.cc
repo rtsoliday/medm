@@ -458,16 +458,14 @@ void TextElement::paintEvent(QPaintEvent *event)
     const QFontMetrics metrics(currentFont);
     const int baseline = metrics.ascent();
     int textX = 0;
-    const int textWidth = textPixelWidth(metrics, currentText);
-    switch (alignment_ & Qt::AlignHorizontal_Mask) {
-    case Qt::AlignHCenter:
-      textX = (width() - textWidth) / 2;
-      break;
-    case Qt::AlignRight:
-      textX = width() - textWidth;
-      break;
-    default:
-      break;
+    const Qt::Alignment hAlign = alignment_ & Qt::AlignHorizontal_Mask;
+    if (hAlign == Qt::AlignHCenter || hAlign == Qt::AlignRight) {
+      const int textWidth = textPixelWidth(metrics, currentText);
+      if (hAlign == Qt::AlignHCenter) {
+        textX = (width() - textWidth) / 2;
+      } else {
+        textX = width() - textWidth;
+      }
     }
     painter.drawText(textX, baseline, currentText);
   }

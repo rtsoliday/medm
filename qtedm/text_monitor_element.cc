@@ -4,15 +4,147 @@
 #include <cmath>
 
 #include <QApplication>
+#include <QEvent>
+#include <QHash>
 #include <QPainter>
 #include <QPalette>
+#include <QRawFont>
 #include <QResizeEvent>
 
+#include "legacy_fonts.h"
 #include "text_font_utils.h"
 #include "pv_name_utils.h"
 #include "update_coordinator.h"
 
+/* Pre-shaped printable ASCII glyph lookup table per font, bypassing Qt's
+ * HarfBuzz QTextEngine shaping on high-rate execute-mode text monitors. */
+struct TextMonitorAsciiGlyphTable
+{
+  bool valid = false;
+  QFont font;
+  QRawFont rawFont;
+  int ascent = 0;
+  int height = 0;
+  std::array<quint32, 128> glyphIds{};
+  std::array<qreal, 128> advances{};
+};
+
 namespace {
+
+const TextMonitorAsciiGlyphTable *asciiGlyphTableForFont(const QFont &font)
+{
+  static QHash<QString, TextMonitorAsciiGlyphTable> cache;
+  const QString key = font.key();
+  auto it = cache.constFind(key);
+  if (it != cache.constEnd()) {
+    return &it.value();
+  }
+
+  TextMonitorAsciiGlyphTable table;
+  table.font = font;
+  QRawFont raw = QRawFont::fromFont(font);
+  if (raw.isValid()) {
+    QString ascii;
+    ascii.reserve(95);
+    for (int ch = 0x20; ch <= 0x7e; ++ch) {
+      ascii.append(QLatin1Char(static_cast<char>(ch)));
+    }
+    const QVector<quint32> glyphs = raw.glyphIndexesForString(ascii);
+    if (glyphs.size() == 95) {
+      const QVector<QPointF> advs = raw.advancesForGlyphIndexes(glyphs);
+      if (advs.size() == 95) {
+        bool allGood = true;
+        qreal sumAll = 0.0;
+        for (int i = 0; i < 95; ++i) {
+          if (glyphs[i] == 0) {
+            allGood = false;
+            break;
+          }
+          table.glyphIds[static_cast<std::size_t>(0x20 + i)] = glyphs[i];
+          table.advances[static_cast<std::size_t>(0x20 + i)] = advs[i].x();
+          sumAll += advs[i].x();
+        }
+        /* Only enable the direct glyph path if summed advances match
+         * QFontMetrics (no kerning or shaping discrepancies). */
+        const QFontMetrics fm(font);
+        const QString probe = QStringLiteral("AVTa-0123456789.eE+:");
+        qreal probeSum = 0.0;
+        for (QChar c : probe) {
+          probeSum += table.advances[static_cast<std::size_t>(c.unicode())];
+        }
+        if (allGood
+            && std::abs(sumAll - fm.horizontalAdvance(ascii)) < 0.5
+            && std::abs(probeSum - fm.horizontalAdvance(probe)) < 0.5) {
+          table.rawFont = raw;
+          table.ascent = fm.ascent();
+          table.height = fm.ascent() + fm.descent();
+          table.valid = true;
+        }
+      }
+    }
+  }
+  return &cache.insert(key, std::move(table)).value();
+}
+
+const std::array<const TextMonitorAsciiGlyphTable *, 16> &medmFontGlyphTables()
+{
+  static const std::array<QString, 16> kAliases = {
+      QStringLiteral("widgetDM_4"), QStringLiteral("widgetDM_6"),
+      QStringLiteral("widgetDM_8"), QStringLiteral("widgetDM_10"),
+      QStringLiteral("widgetDM_12"), QStringLiteral("widgetDM_14"),
+      QStringLiteral("widgetDM_16"), QStringLiteral("widgetDM_18"),
+      QStringLiteral("widgetDM_20"), QStringLiteral("widgetDM_22"),
+      QStringLiteral("widgetDM_24"), QStringLiteral("widgetDM_30"),
+      QStringLiteral("widgetDM_36"), QStringLiteral("widgetDM_40"),
+      QStringLiteral("widgetDM_48"), QStringLiteral("widgetDM_60"),
+  };
+  static bool initialized = false;
+  static LegacyFonts::WidgetDMAliasMode cachedMode =
+      LegacyFonts::WidgetDMAliasMode::kFixed;
+  static std::array<const TextMonitorAsciiGlyphTable *, 16> tables{};
+  const LegacyFonts::WidgetDMAliasMode mode = LegacyFonts::widgetDMAliasMode();
+  if (!initialized || cachedMode != mode) {
+    for (std::size_t i = 0; i < kAliases.size(); ++i) {
+      const QFont f = LegacyFonts::font(kAliases[i]);
+      tables[i] = f.family().isEmpty() ? nullptr : asciiGlyphTableForFont(f);
+    }
+    cachedMode = mode;
+    initialized = true;
+  }
+  return tables;
+}
+
+int medmFontIndexFor(const QFont &font)
+{
+  const auto &tables = medmFontGlyphTables();
+  for (int i = 0; i < static_cast<int>(tables.size()); ++i) {
+    if (tables[static_cast<std::size_t>(i)]
+        && tables[static_cast<std::size_t>(i)]->font == font) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+bool fastAsciiWidth(const TextMonitorAsciiGlyphTable *table,
+    const QString &text, int *widthOut)
+{
+  if (!table || !table->valid) {
+    return false;
+  }
+  const int len = text.size();
+  const QChar *chars = text.constData();
+  qreal penX = 0.0;
+  for (int i = 0; i < len; ++i) {
+    const ushort u = chars[i].unicode();
+    if (u < 0x20 || u > 0x7e) {
+      return false;
+    }
+    penX += table->advances[u];
+  }
+  *widthOut = static_cast<int>(std::lround(penX));
+  return true;
+}
 
 QColor alarmColorForSeverity(short severity)
 {
@@ -78,8 +210,12 @@ void TextMonitorElement::setForegroundColor(const QColor &color)
     return;
   }
   foregroundColor_ = effective;
-  applyPaletteColors();
-  update();
+  if (executeMode_) {
+    UpdateCoordinator::instance().requestParentUpdate(this);
+  } else {
+    applyPaletteColors();
+    update();
+  }
 }
 
 QColor TextMonitorElement::backgroundColor() const
@@ -94,8 +230,12 @@ void TextMonitorElement::setBackgroundColor(const QColor &color)
     return;
   }
   backgroundColor_ = effective;
-  applyPaletteColors();
-  update();
+  if (executeMode_) {
+    UpdateCoordinator::instance().requestParentUpdate(this);
+  } else {
+    applyPaletteColors();
+    update();
+  }
 }
 
 Qt::Alignment TextMonitorElement::textAlignment() const
@@ -299,15 +439,31 @@ void TextMonitorElement::setExecuteMode(bool execute)
     return;
   }
   executeMode_ = execute;
+  /* Parent repaints skip autoFillBackground children. In execute mode we paint
+   * the background directly so dense text updates batch on the parent instead
+   * of triggering per-child sibling walks. */
+  setAutoFillBackground(!executeMode_ || !parentWidget());
   if (executeMode_) {
     designModeText_ = QLabel::text();
+    runtimeText_.clear();
+    runtimeTextWidth_ = 0;
+    runtimeTextWidthValid_ = false;
+    cachedGlyphRunValid_ = false;
+    cachedGlyphRunDirty_ = true;
     QLabel::setText(QString());
     runtimeConnected_ = false;
     runtimeLimitsValid_ = false;
     runtimeLow_ = limits_.lowDefault;
     runtimeHigh_ = limits_.highDefault;
     runtimeSeverity_ = 0;
+    updateFontForGeometry();
+    UpdateCoordinator::instance().requestParentUpdate(this, true);
   } else {
+    runtimeText_.clear();
+    runtimeTextWidth_ = 0;
+    runtimeTextWidthValid_ = false;
+    cachedGlyphRunValid_ = false;
+    cachedGlyphRunDirty_ = true;
     QLabel::setText(designModeText_);
     designModeText_.clear();
     runtimeConnected_ = false;
@@ -315,10 +471,10 @@ void TextMonitorElement::setExecuteMode(bool execute)
     runtimeLow_ = limits_.lowDefault;
     runtimeHigh_ = limits_.highDefault;
     runtimeSeverity_ = 0;
+    applyPaletteColors();
+    updateFontForGeometry();
+    update();
   }
-  applyPaletteColors();
-  updateFontForGeometry();
-  update();
 }
 
 bool TextMonitorElement::isExecuteMode() const
@@ -326,37 +482,24 @@ bool TextMonitorElement::isExecuteMode() const
   return executeMode_;
 }
 
+QString TextMonitorElement::text() const
+{
+  return executeMode_ ? runtimeText_ : QLabel::text();
+}
+
 void TextMonitorElement::setRuntimeText(const QString &text)
 {
   if (!executeMode_) {
     return;
   }
-  if (QLabel::text() == text) {
+  if (runtimeText_ == text) {
     return;
   }
-  /* QLabel::setText already queues a repaint. A second, delayed update
-   * would paint the same value twice on large text displays. */
-  QLabel::setText(text);
-
-  /* MEDM's medmTextUpdate.c textUpdateDraw() (line 394-405):
-   * - Always starts with the stored base font (ptu->fontIndex from line 118-121)
-   * - Checks if actual runtime text fits in widget width
-   * - For HORIZ_CENTER and HORIZ_RIGHT: shrinks font until text fits
-   * - For HORIZ_LEFT: just clips the text */
-  
-  /* Start with the stored base font */
-  if (!baseFontForExecuteMode_.family().isEmpty()) {
-    QFont fontToUse = baseFontForExecuteMode_;
-    
-    /* For center/right alignment, shrink font if text is too wide */
-    if (alignment() & (Qt::AlignHCenter | Qt::AlignRight)) {
-      fontToUse = medmTextMonitorFontWithWidthCheck(baseFontForExecuteMode_, text, width());
-    }
-    
-    if (font() != fontToUse) {
-      QLabel::setFont(fontToUse);
-    }
-  }
+  runtimeText_ = text;
+  runtimeTextWidthValid_ = false;
+  cachedGlyphRunDirty_ = true;
+  updateActiveFontForRuntimeText();
+  UpdateCoordinator::instance().requestParentUpdate(this);
 }
 
 void TextMonitorElement::setRuntimeConnected(bool connected)
@@ -371,9 +514,7 @@ void TextMonitorElement::setRuntimeConnected(bool connected)
     runtimeHigh_ = limits_.highDefault;
   }
   if (executeMode_) {
-    applyPaletteColors();
-    /* Use UpdateCoordinator for throttled updates with adaptive rate control. */
-    UpdateCoordinator::instance().requestUpdate(this);
+    UpdateCoordinator::instance().requestParentUpdate(this, true);
   }
 }
 
@@ -387,9 +528,7 @@ void TextMonitorElement::setRuntimeSeverity(short severity)
   }
   runtimeSeverity_ = severity;
   if (executeMode_ && colorMode_ == TextColorMode::kAlarm) {
-    applyPaletteColors();
-    /* Use UpdateCoordinator for throttled updates with adaptive rate control. */
-    UpdateCoordinator::instance().requestUpdate(this);
+    UpdateCoordinator::instance().requestParentUpdate(this, true);
   }
 }
 
@@ -406,6 +545,14 @@ void TextMonitorElement::setRuntimeLimits(double low, double high)
   runtimeLimitsValid_ = true;
 }
 
+void TextMonitorElement::changeEvent(QEvent *event)
+{
+  QLabel::changeEvent(event);
+  if (event && event->type() == QEvent::ParentChange && executeMode_) {
+    setAutoFillBackground(!parentWidget());
+  }
+}
+
 void TextMonitorElement::resizeEvent(QResizeEvent *event)
 {
   QLabel::resizeEvent(event);
@@ -414,13 +561,81 @@ void TextMonitorElement::resizeEvent(QResizeEvent *event)
 
 void TextMonitorElement::paintEvent(QPaintEvent *event)
 {
-  QLabel::paintEvent(event);
+  if (!executeMode_) {
+    QLabel::paintEvent(event);
+    if (!selected_) {
+      return;
+    }
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    QPen pen(Qt::black);
+    pen.setStyle(Qt::DashLine);
+    pen.setWidth(1);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRect(rect().adjusted(0, 0, -1, -1));
+    return;
+  }
+
+  Q_UNUSED(event);
+  QPainter painter(this);
+  painter.fillRect(rect(), effectiveBackgroundColor());
+
+  if (runtimeConnected_ && !runtimeText_.isEmpty()) {
+    const QRect cr = contentsRect();
+    if (cachedGlyphRunDirty_) {
+      rebuildCachedGlyphRun();
+    }
+    if (cachedGlyphRunValid_) {
+      int x = cr.left();
+      const Qt::Alignment hAlign = alignment_ & Qt::AlignHorizontal_Mask;
+      if (hAlign == Qt::AlignHCenter) {
+        x = cr.left() + (cr.width() - runtimeTextWidth_) / 2;
+      } else if (hAlign == Qt::AlignRight) {
+        x = cr.left() + cr.width() - runtimeTextWidth_;
+      }
+      painter.setPen(effectiveForegroundColor());
+      if (x < cr.left() || x + runtimeTextWidth_ > cr.right() + 1
+          || activeFontHeight_ > cr.height()) {
+        painter.setClipRect(cr);
+      }
+      painter.drawGlyphRun(QPointF(x, cr.top() + activeFontAscent_),
+          cachedGlyphRun_);
+    } else {
+      const QFont &drawFont = activeFont_.family().isEmpty()
+          ? font() : activeFont_;
+      painter.setFont(drawFont);
+      painter.setPen(effectiveForegroundColor());
+      if (!runtimeText_.contains(QLatin1Char('\n'))) {
+        int x = cr.left();
+        const Qt::Alignment hAlign = alignment_ & Qt::AlignHorizontal_Mask;
+        if (hAlign == Qt::AlignHCenter || hAlign == Qt::AlignRight) {
+          if (!runtimeTextWidthValid_) {
+            const QFontMetrics metrics(drawFont);
+            runtimeTextWidth_ = metrics.horizontalAdvance(runtimeText_);
+            runtimeTextWidthValid_ = true;
+          }
+          if (hAlign == Qt::AlignHCenter) {
+            x = cr.left() + (cr.width() - runtimeTextWidth_) / 2;
+          } else {
+            x = cr.left() + cr.width() - runtimeTextWidth_;
+          }
+        }
+        const int ascent = activeFontAscent_ > 0
+            ? activeFontAscent_ : painter.fontMetrics().ascent();
+        painter.setClipRect(cr);
+        painter.drawText(x, cr.top() + ascent, runtimeText_);
+      } else {
+        painter.drawText(cr, alignment_, runtimeText_);
+      }
+    }
+  }
 
   if (!selected_) {
     return;
   }
 
-  QPainter painter(this);
+  painter.setClipping(false);
   painter.setRenderHint(QPainter::Antialiasing, false);
   QPen pen(Qt::black);
   pen.setStyle(Qt::DashLine);
@@ -470,18 +685,182 @@ void TextMonitorElement::updateFontForGeometry()
     const QFont baseFont = medmTextMonitorFont(sampleText, available);
     if (!baseFont.family().isEmpty()) {
       baseFontForExecuteMode_ = baseFont;
+      baseFontMetrics_.emplace(baseFont);
+      baseFontIndex_ = medmFontIndexFor(baseFont);
+      baseFontAscent_ = baseFontMetrics_->ascent();
+      baseFontHeight_ = baseFontMetrics_->ascent() + baseFontMetrics_->descent();
+      baseGlyphTable_ = (baseFontIndex_ >= 0)
+          ? medmFontGlyphTables()[static_cast<std::size_t>(baseFontIndex_)]
+          : asciiGlyphTableForFont(baseFont);
+      activeFont_ = baseFont;
+      activeFontAscent_ = baseFontAscent_;
+      activeFontHeight_ = baseFontHeight_;
+      activeGlyphTable_ = baseGlyphTable_;
+      runtimeTextWidthValid_ = false;
+      cachedGlyphRunDirty_ = true;
       if (font() != baseFont) {
         QLabel::setFont(baseFont);
       }
+      updateActiveFontForRuntimeText();
     }
   } else {
     /* Edit mode uses actual text */
-    sampleText = text();
+    sampleText = QLabel::text();
     const QFont newFont = medmTextMonitorFont(sampleText, available);
     if (!newFont.family().isEmpty() && font() != newFont) {
       QLabel::setFont(newFont);
     }
   }
+}
+
+void TextMonitorElement::updateActiveFontForRuntimeText()
+{
+  if (baseFontForExecuteMode_.family().isEmpty()) {
+    return;
+  }
+  /* MEDM's medmTextUpdate.c textUpdateDraw() (line 394-405):
+   * - Always starts with the stored base font (ptu->fontIndex)
+   * - For HORIZ_CENTER and HORIZ_RIGHT: shrinks font until text fits
+   * - For HORIZ_LEFT: just clips the text */
+  if (!(alignment_ & (Qt::AlignHCenter | Qt::AlignRight))) {
+    activeFont_ = baseFontForExecuteMode_;
+    activeFontAscent_ = baseFontAscent_;
+    activeFontHeight_ = baseFontHeight_;
+    activeGlyphTable_ = baseGlyphTable_;
+    return;
+  }
+  if (runtimeText_.isEmpty() || width() <= 0) {
+    activeFont_ = baseFontForExecuteMode_;
+    activeFontAscent_ = baseFontAscent_;
+    activeFontHeight_ = baseFontHeight_;
+    activeGlyphTable_ = baseGlyphTable_;
+    runtimeTextWidth_ = 0;
+    runtimeTextWidthValid_ = true;
+    return;
+  }
+  int baseWidth = 0;
+  if (!fastAsciiWidth(baseGlyphTable_, runtimeText_, &baseWidth)) {
+    if (!baseFontMetrics_.has_value()) {
+      baseFontMetrics_.emplace(baseFontForExecuteMode_);
+      baseFontAscent_ = baseFontMetrics_->ascent();
+      baseFontHeight_ = baseFontMetrics_->ascent() + baseFontMetrics_->descent();
+    }
+    baseWidth = baseFontMetrics_->horizontalAdvance(runtimeText_);
+  }
+  if (baseWidth <= width()) {
+    activeFont_ = baseFontForExecuteMode_;
+    activeFontAscent_ = baseFontAscent_;
+    activeFontHeight_ = baseFontHeight_;
+    activeGlyphTable_ = baseGlyphTable_;
+    runtimeTextWidth_ = baseWidth;
+    runtimeTextWidthValid_ = true;
+    return;
+  }
+  /* Fast path: walk the pre-cached MEDM font glyph tables down from
+   * baseFontIndex_ - 1 using the exact MEDM < width() shrink rule. */
+  if (baseFontIndex_ >= 0) {
+    const auto &tables = medmFontGlyphTables();
+    const int maxW = width();
+    bool asciiOk = true;
+    for (int i = baseFontIndex_ - 1; i >= 0; --i) {
+      const TextMonitorAsciiGlyphTable *t =
+          tables[static_cast<std::size_t>(i)];
+      if (!t || !t->valid) {
+        asciiOk = false;
+        break;
+      }
+      int w = 0;
+      if (!fastAsciiWidth(t, runtimeText_, &w)) {
+        asciiOk = false;
+        break;
+      }
+      if (w < maxW) {
+        activeFont_ = t->font;
+        activeGlyphTable_ = t;
+        activeFontAscent_ = t->ascent;
+        activeFontHeight_ = t->height;
+        runtimeTextWidth_ = w;
+        runtimeTextWidthValid_ = true;
+        cachedGlyphRunDirty_ = true;
+        return;
+      }
+    }
+    if (asciiOk && tables[0] && tables[0]->valid) {
+      int w = 0;
+      if (fastAsciiWidth(tables[0], runtimeText_, &w)) {
+        activeFont_ = tables[0]->font;
+        activeGlyphTable_ = tables[0];
+        activeFontAscent_ = tables[0]->ascent;
+        activeFontHeight_ = tables[0]->height;
+        runtimeTextWidth_ = w;
+        runtimeTextWidthValid_ = true;
+        cachedGlyphRunDirty_ = true;
+        return;
+      }
+    }
+  }
+  const QFont shrunk = medmTextMonitorFontWithWidthCheck(
+      baseFontForExecuteMode_, runtimeText_, width());
+  activeFont_ = shrunk;
+  activeGlyphTable_ = asciiGlyphTableForFont(shrunk);
+  if (activeGlyphTable_ && activeGlyphTable_->valid) {
+    activeFontAscent_ = activeGlyphTable_->ascent;
+    activeFontHeight_ = activeGlyphTable_->height;
+    int shrunkWidth = 0;
+    if (fastAsciiWidth(activeGlyphTable_, runtimeText_, &shrunkWidth)) {
+      runtimeTextWidth_ = shrunkWidth;
+      runtimeTextWidthValid_ = true;
+      cachedGlyphRunDirty_ = true;
+      return;
+    }
+  }
+  const QFontMetrics shrunkMetrics(shrunk);
+  activeFontAscent_ = shrunkMetrics.ascent();
+  activeFontHeight_ = shrunkMetrics.ascent() + shrunkMetrics.descent();
+  runtimeTextWidth_ = shrunkMetrics.horizontalAdvance(runtimeText_);
+  runtimeTextWidthValid_ = true;
+  cachedGlyphRunDirty_ = true;
+}
+
+void TextMonitorElement::rebuildCachedGlyphRun() const
+{
+  cachedGlyphRunDirty_ = false;
+  cachedGlyphRunValid_ = false;
+  if (runtimeText_.isEmpty()) {
+    return;
+  }
+  const TextMonitorAsciiGlyphTable *table = activeGlyphTable_;
+  if (!table) {
+    const QFont &drawFont = activeFont_.family().isEmpty()
+        ? font() : activeFont_;
+    table = asciiGlyphTableForFont(drawFont);
+  }
+  if (!table || !table->valid) {
+    return;
+  }
+  const int len = runtimeText_.size();
+  const QChar *chars = runtimeText_.constData();
+  cachedGlyphIndexes_.resize(len);
+  cachedGlyphPositions_.resize(len);
+  qreal penX = 0.0;
+  for (int i = 0; i < len; ++i) {
+    const ushort u = chars[i].unicode();
+    if (u < 0x20 || u > 0x7e) {
+      return;
+    }
+    cachedGlyphIndexes_[i] = table->glyphIds[u];
+    cachedGlyphPositions_[i] = QPointF(penX, 0.0);
+    penX += table->advances[u];
+  }
+  if (cachedGlyphRunTable_ != table) {
+    cachedGlyphRun_.setRawFont(table->rawFont);
+    cachedGlyphRunTable_ = table;
+  }
+  cachedGlyphRun_.setGlyphIndexes(cachedGlyphIndexes_);
+  cachedGlyphRun_.setPositions(cachedGlyphPositions_);
+  runtimeTextWidth_ = static_cast<int>(std::lround(penX));
+  runtimeTextWidthValid_ = true;
+  cachedGlyphRunValid_ = true;
 }
 
 QColor TextMonitorElement::effectiveForegroundColor() const

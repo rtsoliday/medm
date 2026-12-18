@@ -539,4 +539,9 @@ void setWidgetDMAliasMode(WidgetDMAliasMode mode)
   gAliasMode = mode;
 }
 
+WidgetDMAliasMode widgetDMAliasMode()
+{
+  return gAliasMode;
+}
+
 } // namespace LegacyFonts

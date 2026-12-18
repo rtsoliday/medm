@@ -1,7 +1,10 @@
 #include <QtTest/QtTest>
 
+#include <memory>
 #include <optional>
+#include <vector>
 
+#include <QElapsedTimer>
 #include <QPaintEvent>
 #include <QPointer>
 #include <QRegion>
@@ -32,6 +35,9 @@ private slots:
   void initTestCase();
   void mergesRegionsAndDeduplicatesWidgets();
   void mergesChildUpdatesAndRepaintsOverlays();
+  void mergesTransparentCompositeAncestors();
+  void urgentParentUpdateShortensPacedInterval();
+  void collapsesLargeContiguousChildBursts();
   void ignoresDestroyedQueuedWidget();
   void replacementAtSameAddressGetsUpdate();
   void circularCacheWraparoundOrder();
@@ -104,6 +110,99 @@ void TestUpdateCoordinator::mergesChildUpdatesAndRepaintsOverlays()
   /* Qt excludes opaque children from parent repaints. */
   coordinator.requestParentUpdate(&opaque);
   QTRY_COMPARE_WITH_TIMEOUT(opaque.paintCount, 1, 400);
+}
+
+void TestUpdateCoordinator::mergesTransparentCompositeAncestors()
+{
+  PaintProbe displayArea;
+  displayArea.resize(160, 100);
+  displayArea.setAutoFillBackground(true);
+  PaintProbe compositeA;
+  PaintProbe compositeB;
+  compositeA.setParent(&displayArea);
+  compositeB.setParent(&displayArea);
+  compositeA.setGeometry(10, 10, 60, 40);
+  compositeB.setGeometry(80, 30, 60, 40);
+
+  PaintProbe childA;
+  PaintProbe childB;
+  childA.setParent(&compositeA);
+  childB.setParent(&compositeB);
+  childA.setGeometry(4, 5, 20, 12);
+  childB.setGeometry(6, 8, 22, 14);
+
+  displayArea.show();
+  QCoreApplication::processEvents();
+  for (auto *probe : {&displayArea, &compositeA, &compositeB, &childA,
+           &childB}) {
+    probe->paintCount = 0;
+    probe->paintedRegion = QRegion();
+  }
+
+  auto &coordinator = UpdateCoordinator::instance();
+  coordinator.requestParentUpdate(&childA);
+  coordinator.requestParentUpdate(&childB);
+
+  QTRY_COMPARE_WITH_TIMEOUT(displayArea.paintCount, 1, 400);
+  QVERIFY(displayArea.paintedRegion.contains(QRect(14, 15, 20, 12)));
+  QVERIFY(displayArea.paintedRegion.contains(QRect(86, 38, 22, 14)));
+  QCOMPARE(childA.paintCount, 1);
+  QCOMPARE(childB.paintCount, 1);
+}
+
+void TestUpdateCoordinator::urgentParentUpdateShortensPacedInterval()
+{
+  PaintProbe parent;
+  parent.resize(100, 60);
+  PaintProbe child;
+  child.setParent(&parent);
+  child.setGeometry(10, 10, 40, 20);
+  parent.show();
+  QCoreApplication::processEvents();
+  parent.paintCount = 0;
+  child.paintCount = 0;
+
+  auto &coordinator = UpdateCoordinator::instance();
+  /* First flush establishes lastParentFlushMs_ on this parent. */
+  coordinator.requestParentUpdate(&child, false);
+  QTRY_COMPARE_WITH_TIMEOUT(parent.paintCount, 1, 400);
+
+  parent.paintCount = 0;
+  /* A routine update immediately after is paced, then an urgent alarm/
+   * disconnect update must shorten the pending deadline into the short burst. */
+  QElapsedTimer timer;
+  timer.start();
+  coordinator.requestParentUpdate(&child, false);
+  coordinator.requestParentUpdate(&child, true);
+  QTRY_COMPARE_WITH_TIMEOUT(parent.paintCount, 1, 400);
+  QVERIFY2(timer.elapsed() < 70,
+      qPrintable(QStringLiteral("Urgent flush took %1 ms").arg(
+          timer.elapsed())));
+}
+
+void TestUpdateCoordinator::collapsesLargeContiguousChildBursts()
+{
+  PaintProbe parent;
+  parent.resize(200, 200);
+  std::vector<std::unique_ptr<PaintProbe>> children;
+  children.reserve(80);
+  for (int i = 0; i < 80; ++i) {
+    auto child = std::make_unique<PaintProbe>();
+    child->setParent(&parent);
+    child->setGeometry((i % 10) * 16, (i / 10) * 16, 16, 16);
+    children.push_back(std::move(child));
+  }
+  parent.show();
+  QCoreApplication::processEvents();
+  parent.paintCount = 0;
+  parent.paintedRegion = QRegion();
+
+  auto &coordinator = UpdateCoordinator::instance();
+  for (const auto &child : children) {
+    coordinator.requestParentUpdate(child.get(), false);
+  }
+  QTRY_COMPARE_WITH_TIMEOUT(parent.paintCount, 1, 400);
+  QVERIFY(parent.paintedRegion.contains(QRect(0, 0, 160, 128)));
 }
 
 void TestUpdateCoordinator::ignoresDestroyedQueuedWidget()

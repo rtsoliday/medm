@@ -258,6 +258,7 @@ private slots:
   void legacyFallingLineTakesDynamicAttribute();
   void legacyOneLineDynamicBlocksKeepLaterObjects();
   void textUpdateShrinksPastExactFit();
+  void textMonitorExecuteModeFastPathMatchesPaintAndShrink();
   void tabPageMacrosKeepInnerSpaces();
   void legacyAttributesKeepQuotedBraces();
   void graphicEdgesMatchMedmCoordinates_data();
@@ -1289,6 +1290,98 @@ void TestObserveOnlyControls::textUpdateShrinksPastExactFit()
       == exact);
   /* The setpoint control keeps a font that exactly fills its field. */
   QVERIFY(fitTextFontToWidth(base, text, exactWidth) == exact);
+}
+
+void TestObserveOnlyControls::
+    textMonitorExecuteModeFastPathMatchesPaintAndShrink()
+{
+  LegacyFonts::setWidgetDMAliasMode(LegacyFonts::WidgetDMAliasMode::kFixed);
+  QWidget container;
+  container.resize(160, 80);
+  container.setAutoFillBackground(true);
+
+  TextMonitorElement element(&container);
+  element.setForegroundColor(Qt::black);
+  element.setBackgroundColor(Qt::white);
+  element.setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
+  const QFont base = LegacyFonts::font(QStringLiteral("widgetDM_24"));
+  const QString sample = QStringLiteral("0.0000");
+  const int exactWidth =
+      QFontMetrics(LegacyFonts::font(QStringLiteral("widgetDM_20")))
+          .horizontalAdvance(sample);
+  element.setFont(base);
+  element.setGeometry(10, 10, exactWidth, 30);
+
+  QVERIFY(element.autoFillBackground());
+  element.setExecuteMode(true);
+  /* Execute-mode child monitors stay non-opaque so UpdateCoordinator can
+   * coalesce their updates on the opaque display area. */
+  QVERIFY(!element.autoFillBackground());
+
+  element.setRuntimeConnected(true);
+  element.setRuntimeText(sample);
+  QCOMPARE(element.text(), sample);
+
+  /* Render through execute-mode fast glyph path and verify visible ink. */
+  QImage asciiImg(element.size(), QImage::Format_ARGB32);
+  asciiImg.fill(Qt::red);
+  element.render(&asciiImg);
+  int blackPixels = 0;
+  int whitePixels = 0;
+  for (int y = 0; y < asciiImg.height(); ++y) {
+    for (int x = 0; x < asciiImg.width(); ++x) {
+      const QColor c = asciiImg.pixelColor(x, y);
+      if (c == QColor(Qt::black)) {
+        ++blackPixels;
+      } else if (c == QColor(Qt::white)) {
+        ++whitePixels;
+      }
+    }
+  }
+  QVERIFY(blackPixels > 0);
+  QVERIFY(whitePixels > 0);
+
+  /* Verify the execute-mode fast shrink matches the exact MEDM < width rule
+   * by comparing pixel-for-pixel against an explicit reference paint using
+   * medmTextMonitorFontWithWidthCheck(). */
+  const QFont expectedFont =
+      medmTextMonitorFontWithWidthCheck(base, sample, element.width());
+  QImage refImg(element.size(), QImage::Format_ARGB32);
+  refImg.fill(Qt::white);
+  {
+    QPainter p(&refImg);
+    p.setFont(expectedFont);
+    p.setPen(Qt::black);
+    const QFontMetrics fm(expectedFont);
+    const int textW = fm.horizontalAdvance(sample);
+    const QRect cr = element.contentsRect();
+    const int x = cr.x() + (cr.width() - textW) / 2;
+    const int y = cr.y() + fm.ascent();
+    p.drawText(x, y, sample);
+  }
+  QCOMPARE(asciiImg, refImg);
+
+  /* Non-ASCII text falls back cleanly without crashing or dropping ink. */
+  const QString nonAscii = QString::fromUtf8("12\xC2\xB0" "C");
+  element.setRuntimeText(nonAscii);
+  QCOMPARE(element.text(), nonAscii);
+  QImage unicodeImg(element.size(), QImage::Format_ARGB32);
+  unicodeImg.fill(Qt::white);
+  element.render(&unicodeImg);
+  bool hasInk = false;
+  for (int y = 0; y < unicodeImg.height() && !hasInk; ++y) {
+    for (int x = 0; x < unicodeImg.width(); ++x) {
+      if (unicodeImg.pixelColor(x, y) != QColor(Qt::white)) {
+        hasInk = true;
+        break;
+      }
+    }
+  }
+  QVERIFY(hasInk);
+
+  /* Leaving execute mode restores autoFillBackground and edit-mode text. */
+  element.setExecuteMode(false);
+  QVERIFY(element.autoFillBackground());
 }
 
 void TestObserveOnlyControls::legacyAttributesKeepQuotedBraces()

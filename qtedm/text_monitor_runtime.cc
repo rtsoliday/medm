@@ -110,6 +110,9 @@ void TextMonitorRuntime::resetRuntimeState()
   lastEnumValue_ = 0;
   lastSeverity_ = 0;
   channelPrecision_ = -1;
+  controlInfoApplied_ = false;
+  lastLopr_ = 0.0;
+  lastHopr_ = 0.0;
   nativeFieldType_ = -1;
   elementCount_ = 1;
   enumStrings_.clear();
@@ -231,6 +234,11 @@ void TextMonitorRuntime::handleChannelData(const SharedChannelData &data)
   }
 
   /* Extract values from shared data */
+  const bool prevConnected = connected_;
+  const short prevSeverity = lastSeverity_;
+  const double prevNumericValue = lastNumericValue_;
+  const bool prevHasNumeric = hasNumericValue_;
+  const short prevPrecision = channelPrecision_;
   lastSeverity_ = data.severity;
 
   if (data.isString) {
@@ -256,21 +264,39 @@ void TextMonitorRuntime::handleChannelData(const SharedChannelData &data)
     hasNumericValue_ = true;
   }
 
-  /* Copy control info */
+  /* Copy control info only when it changes */
   if (data.hasControlInfo) {
-    channelPrecision_ = data.precision;
-    enumStrings_ = data.enumStrings;
-    const double low = std::min(data.lopr, data.hopr);
-    double high = std::max(data.lopr, data.hopr);
-    if (element_ && std::isfinite(low) && std::isfinite(high)) {
-      if (high == low) {
-        high = low + 1.0;
+    if (channelPrecision_ != data.precision) {
+      channelPrecision_ = data.precision;
+    }
+    if (valueKind_ == ValueKind::kEnum && enumStrings_ != data.enumStrings) {
+      enumStrings_ = data.enumStrings;
+    }
+    if (!controlInfoApplied_ || lastLopr_ != data.lopr || lastHopr_ != data.hopr) {
+      lastLopr_ = data.lopr;
+      lastHopr_ = data.hopr;
+      controlInfoApplied_ = true;
+      const double low = std::min(data.lopr, data.hopr);
+      double high = std::max(data.lopr, data.hopr);
+      if (element_ && std::isfinite(low) && std::isfinite(high)) {
+        if (high == low) {
+          high = low + 1.0;
+        }
+        element_->setRuntimeLimits(low, high);
       }
-      element_->setRuntimeLimits(low, high);
     }
   }
 
-  updateElementDisplay();
+  const bool unchangedNumeric = prevConnected && connected_
+      && valueKind_ == ValueKind::kNumeric
+      && prevHasNumeric && hasNumericValue_
+      && lastNumericValue_ == prevNumericValue
+      && lastSeverity_ == prevSeverity
+      && channelPrecision_ == prevPrecision
+      && initialUpdateTracked_;
+  if (!unchangedNumeric) {
+    updateElementDisplay();
+  }
 
   if (!initialUpdateTracked_) {
     auto &tracker = StartupUiSettlingTracker::instance();

@@ -97,6 +97,9 @@ protected:
     int index = 0;
     QString name;
     SubscriptionHandle subscription;
+    /* A Channel Access text channel is subscribed as text; see
+     * handleChannelConnection(). */
+    bool subscribedAsString = false;
     bool connected = false;
     bool hasValue = false;
     bool hasControlInfo = false;
@@ -140,7 +143,9 @@ private:
   void initializeChannels();
   void cleanupChannels();
   void handleChannelData(int channelIndex, const SharedChannelData &data);
-  void handleChannelConnection(int channelIndex, bool connected);
+  void handleChannelConnection(int channelIndex, bool connected,
+      const SharedChannelData &data = SharedChannelData{});
+  void subscribeChannel(ChannelRuntime &channel, bool asString);
   void evaluateState();
   bool evaluateCalcExpression(double &result) const;
   void applyRuntimeVisibility(bool visible);

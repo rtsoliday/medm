@@ -15,6 +15,8 @@
 #include <cmath>
 #include <limits>
 
+#include <db_access.h>
+
 #include "cartesian_plot_element.h"
 #include "heatmap_element.h"
 #include "image_element.h"
@@ -54,6 +56,7 @@ private slots:
   void heatmapBoundsSyntheticPreviewForLargeConfiguredGrids();
   void dynamicGraphicAppliesRuntimeVisibilityAndSeverity();
   void alarmGraphicWaitsForFirstValueAfterReconnect();
+  void alarmGraphicOnTextChannelShowsAlarmColor();
   void imageTracksRuntimeFrameSelection();
   void uncachedGifSeeksAnyFrame();
   void cartesianExportsCsvSddsAndFailures();
@@ -479,6 +482,93 @@ void TestPlotGraphicRuntimes::alarmGraphicWaitsForFirstValueAfterReconnect()
   data.severity = 0;
   runtime.handleChannelData(0, data);
   QCOMPARE(color(), QColor(0, 205, 0));
+}
+
+/* A Channel Access server cannot turn text such as "hello" into the number
+ * a graphic asks for, so the numeric subscription never delivers a value
+ * or an alarm state. The runtime must subscribe to a text channel as text,
+ * or an alarm graphic stays white as if disconnected. */
+void TestPlotGraphicRuntimes::alarmGraphicOnTextChannelShowsAlarmColor()
+{
+  RectangleElement tile;
+  tile.resize(24, 24);
+  tile.setFill(RectangleFill::kSolid);
+  tile.setColorMode(TextColorMode::kAlarm);
+  tile.show();
+  tile.setExecuteMode(true);
+  RectangleRuntime runtime(&tile);
+  runtime.started_ = true;
+  runtime.channels_[0].name = QStringLiteral("test:alarm:text");
+  const auto color = [&]() {
+    return renderWidget(&tile).pixelColor(12, 12);
+  };
+
+  SharedChannelData connection;
+  connection.connected = true;
+  connection.nativeFieldType = DBF_STRING;
+  connection.nativeElementCount = 1;
+
+  /* The numeric subscription learns the channel is text. It is replaced
+   * by a text subscription, which has yet to connect. */
+  runtime.handleChannelConnection(0, true, connection);
+  QVERIFY(runtime.channels_[0].subscribedAsString);
+  QVERIFY(!runtime.channels_[0].connected);
+  QCOMPARE(color(), QColor(Qt::white));
+
+  runtime.handleChannelConnection(0, true, connection);
+  QVERIFY(runtime.channels_[0].subscribedAsString);
+  QVERIFY(runtime.channels_[0].connected);
+  /* Connected, but no alarm state yet. */
+  QCOMPARE(color(), QColor(Qt::white));
+
+  SharedChannelData data = connection;
+  data.hasValue = true;
+  data.isString = true;
+  data.stringValue = QStringLiteral("hello");
+  data.severity = 0;
+  runtime.handleChannelData(0, data);
+  QCOMPARE(color(), QColor(0, 205, 0));
+  /* Text that is not a number counts as 0, the value MEDM gives it. */
+  QCOMPARE(runtime.channels_[0].value, 0.0);
+
+  data.severity = 2;
+  runtime.handleChannelData(0, data);
+  QCOMPARE(color(), QColor(Qt::red));
+
+  /* Numeric text keeps the number the IOC's conversion gave before. */
+  data.stringValue = QStringLiteral("12.5");
+  runtime.handleChannelData(0, data);
+  QCOMPARE(runtime.channels_[0].value, 12.5);
+  data.stringValue = QStringLiteral("12abc");
+  runtime.handleChannelData(0, data);
+  QCOMPARE(runtime.channels_[0].value, 0.0);
+  data.stringValue = QString();
+  runtime.handleChannelData(0, data);
+  QCOMPARE(runtime.channels_[0].value, 0.0);
+
+  /* A channel that comes back as a number is subscribed as one again. */
+  runtime.handleChannelConnection(0, false, connection);
+  QCOMPARE(color(), QColor(Qt::white));
+  connection.nativeFieldType = DBF_DOUBLE;
+  runtime.handleChannelConnection(0, true, connection);
+  QVERIFY(!runtime.channels_[0].subscribedAsString);
+  QVERIFY(!runtime.channels_[0].connected);
+  runtime.handleChannelConnection(0, true, connection);
+  QVERIFY(runtime.channels_[0].connected);
+  runtime.stop();
+
+  /* Only Channel Access needs this: a PV Access name keeps its
+   * subscription. */
+  RectangleElement pvaTile;
+  pvaTile.setColorMode(TextColorMode::kAlarm);
+  RectangleRuntime pvaRuntime(&pvaTile);
+  pvaRuntime.started_ = true;
+  pvaRuntime.channels_[0].name = QStringLiteral("pva://test:alarm:text");
+  connection.nativeFieldType = DBF_STRING;
+  pvaRuntime.handleChannelConnection(0, true, connection);
+  QVERIFY(!pvaRuntime.channels_[0].subscribedAsString);
+  QVERIFY(pvaRuntime.channels_[0].connected);
+  pvaRuntime.stop();
 }
 
 void TestPlotGraphicRuntimes::imageTracksRuntimeFrameSelection()

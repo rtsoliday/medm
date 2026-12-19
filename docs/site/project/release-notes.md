@@ -72,6 +72,7 @@ Changes since QtEDM 1.0.0. `qtedm -version` and **Help > About QtEDM** report th
 - An archive strip chart whose live channel disconnects, or whose history arrives while that channel is gone, keeps its history and keeps scrolling with a gap for the time the channel is gone. It repeated the last value, which scrolled on as if the channel were still reporting, or with no other live channel stopped with that value at the right edge. Once the channel reports again, the line joins the samples on either side of the gap, as it joins archived samples.
 - An archive strip chart that merges live data shows a live value whose timestamp is ahead of this computer's clock, as from an IOC whose clock runs ahead, at the time it arrives. Such a value was dropped, so the chart kept showing the previous value at its right edge.
 - `make clean` works on Windows, and QtEDM compiles without warnings.
+- A graphic with alarm color on a Channel Access text channel, such as a `stringin` record, shows the channel's alarm color as MEDM does. A Channel Access server cannot convert text that is not a number, such as `hello`, to the number a graphic asked for, so no alarm state arrived: QtEDM 1.0.0 drew such a graphic green whatever the alarm state. Graphics now subscribe to a text channel as text. In visibility rules and calculations, text that is not a number counts as 0, as in MEDM; text that is a number, such as `12.5`, still counts as that number, where MEDM uses 0.
 
 ### Known issues
 

@@ -27,6 +27,28 @@
     }
   },
   {
+    "name": "rectangle_alarm_color_on_text_channel",
+    "display": "tests/fixtures/ioc/alarm_text_channel.adl",
+    "selector": {
+      "type": "rectangle",
+      "channel": "tm:string:status",
+      "color_mode": "alarm"
+    },
+    "exit_after_ms": 4500,
+    "writes": [
+      {
+        "pv": "tm:string:status",
+        "value": "ACTIVE"
+      }
+    ],
+    "expect": {
+      "color_mode": "alarm",
+      "connected": true,
+      "has_value": true,
+      "severity": 0
+    }
+  },
+  {
     "name": "text_monitor_disconnect_blank_channel",
     "display": "tests/test_TextMonitor.adl",
     "selector": {

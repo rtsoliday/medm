@@ -10,6 +10,7 @@
 #include <QPointer>
 
 #include <db_access.h>
+#include <epicsStdlib.h>
 
 #include "channel_access_context.h"
 #include "image_element.h"
@@ -30,6 +31,20 @@ namespace {
 using RuntimeUtils::kInvalidSeverity;
 using RuntimeUtils::kVisibilityEpsilon;
 using RuntimeUtils::kCalcInputCount;
+
+/* The number a text channel's value stands for, as the IOC converts it for
+ * a numeric request: the text when all of it is a number, and otherwise 0,
+ * the value MEDM gives every text channel. */
+double numberFromChannelText(const QString &text)
+{
+  const QByteArray bytes = text.toLatin1();
+  double value = 0.0;
+  if (bytes.isEmpty()
+      || epicsParseDouble(bytes.constData(), &value, nullptr) != 0) {
+    return 0.0;
+  }
+  return value;
+}
 
 } // namespace
 
@@ -163,6 +178,7 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::resetState()
   for (auto &channel : channels_) {
     channel.name.clear();
     channel.subscription.reset();
+    channel.subscribedAsString = false;
     channel.connected = false;
     channel.hasValue = false;
     channel.hasControlInfo = false;
@@ -195,34 +211,42 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::initializeChannels()
     return;
   }
 
-  auto &mgr = PvChannelManager::instance();
-
   for (auto &channel : channels_) {
     const QString configuredName = element_->channel(channel.index);
     channel.name = configuredName;
     if (channel.name.isEmpty()) {
       continue;
     }
-    const QString subscribeName = configuredName.trimmed();
-    if (subscribeName.isEmpty()) {
+    if (configuredName.trimmed().isEmpty()) {
       /* Preserve whitespace-only channels as configured but disconnected. */
       continue;
     }
-
-    const int idx = channel.index;
-    channel.subscription = mgr.subscribe(
-        subscribeName,
-        DBR_TIME_DOUBLE,  /* Graphic elements use double for visibility calc */
-        1,                /* Single element for visibility/color logic */
-        [this, idx](const SharedChannelData &data) {
-          handleChannelData(idx, data);
-        },
-        [this, idx](bool connected, const SharedChannelData &) {
-          handleChannelConnection(idx, connected);
-        },
-        nullptr,
-        ChannelDeliveryMode::kRealtime);
+    /* Graphic elements use double for visibility calc */
+    subscribeChannel(channel, false);
   }
+}
+
+template <typename ElementType, size_t ChannelCount>
+void GraphicElementRuntimeBase<ElementType, ChannelCount>::subscribeChannel(
+    ChannelRuntime &channel, bool asString)
+{
+  const int idx = channel.index;
+  /* Drop the old subscription first, and set the type before subscribing:
+   * a channel another element already uses can call back at once. */
+  channel.subscription.reset();
+  channel.subscribedAsString = asString;
+  channel.subscription = PvChannelManager::instance().subscribe(
+      channel.name.trimmed(),
+      asString ? DBR_TIME_STRING : DBR_TIME_DOUBLE,
+      1,                /* Single element for visibility/color logic */
+      [this, idx](const SharedChannelData &data) {
+        handleChannelData(idx, data);
+      },
+      [this, idx](bool connected, const SharedChannelData &data) {
+        handleChannelConnection(idx, connected, data);
+      },
+      nullptr,
+      ChannelDeliveryMode::kRealtime);
 }
 
 template <typename ElementType, size_t ChannelCount>
@@ -238,7 +262,7 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::cleanupChannels()
 
 template <typename ElementType, size_t ChannelCount>
 void GraphicElementRuntimeBase<ElementType, ChannelCount>::handleChannelConnection(
-    int channelIndex, bool connected)
+    int channelIndex, bool connected, const SharedChannelData &data)
 {
   if (!started_ || channelIndex < 0
       || channelIndex >= static_cast<int>(channels_.size())) {
@@ -246,6 +270,21 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::handleChannelConnecti
   }
 
   ChannelRuntime &channel = channels_[channelIndex];
+
+  /* A Channel Access server cannot convert text such as "hello" to the
+   * number a graphic asks for, so no value and no alarm state ever came
+   * and an alarm graphic stayed white as if disconnected. Subscribe to a
+   * text channel as text, as MEDM does with every channel's native type;
+   * the new subscription then reports its own connection. */
+  if (connected && data.nativeFieldType >= 0) {
+    const bool wantString = data.nativeFieldType == DBF_STRING
+        && PvChannelManager::instance().usesChannelAccess(
+            channel.name.trimmed());
+    if (wantString != channel.subscribedAsString) {
+      subscribeChannel(channel, wantString);
+      return;
+    }
+  }
 
   if (connected) {
     channel.connected = true;
@@ -278,7 +317,9 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::handleChannelData(
   ChannelRuntime &channel = channels_[channelIndex];
 
   /* Extract numeric value from shared data */
-  channel.value = data.numericValue;
+  channel.value = channel.subscribedAsString
+      ? numberFromChannelText(data.stringValue)
+      : data.numericValue;
   channel.severity = data.severity;
   channel.status = data.status;
   channel.hasValue = data.hasValue;

@@ -61,6 +61,16 @@ SubscriptionHandle PvChannelManager::subscribe(
       std::move(accessRightsCallback), deliveryMode);
 }
 
+bool PvChannelManager::usesChannelAccess(const QString &pvName) const
+{
+  if (QtedmPluginManager::instance().supportsDataProvider(pvName)) {
+    return false;
+  }
+  const ParsedPvName parsed = parsePvName(pvName);
+  return parsed.protocol == PvProtocol::kCa
+      && !SoftPvRegistry::instance().isRegistered(parsed.pvName);
+}
+
 bool PvChannelManager::putValue(const QString &pvName, double value,
     bool logProviderPut)
 {

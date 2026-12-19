@@ -32,6 +32,10 @@ public:
   bool putArrayValue(const QString &pvName, const QVector<double> &values,
       bool logProviderPut = true);
 
+  /* True when subscribe() takes this name to a Channel Access server, and
+   * not to a plugin provider, a soft PV, or PV Access. */
+  bool usesChannelAccess(const QString &pvName) const;
+
   void setObserveOnly(bool observeOnly);
   bool isObserveOnly() const;
 

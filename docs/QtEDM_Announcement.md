@@ -213,6 +213,7 @@ Options:
   -dg geometry    Specify display geometry
   -displayFont    Select font mode (alias|scalable)
   -nolog          Disable audit logging
+  -remoteDisplay  Repaint less on a network display (auto|on|off)
   -help           Display usage information
 ```
 

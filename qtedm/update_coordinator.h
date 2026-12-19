@@ -5,8 +5,10 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QPointer>
+#include <QRect>
 #include <QRegion>
 #include <QTimer>
+#include <QVector>
 
 class QWidget;
 
@@ -49,6 +51,25 @@ public:
    * for alarms or disconnects so they flush within the short burst window
    * even while routine high-rate updates are paced. */
   void requestParentUpdate(QWidget *child, bool urgent = false);
+
+  /* As requestParentUpdate(), for a child that knows which part of itself
+   * changed. childRect is in the child's coordinates. */
+  void requestParentUpdateRect(QWidget *child, const QRect &childRect,
+      bool urgent = false);
+
+  /**
+   * @brief Repaint for a display reached over a network.
+   *
+   * Without shared memory (ssh -X, a remote DISPLAY) Qt sends every
+   * repainted pixel to the X server as an image. Merging a burst of child
+   * updates into one bounding rectangle, which is the cheapest choice
+   * locally, then sends the unchanged pixels between the children too.
+   * In this mode the coordinator keeps each child's rectangle, and paces
+   * a parent's routine repaints by how many pixels its last one sent.
+   * Urgent updates are not paced. Off by default.
+   */
+  void setRemoteDisplay(bool remote);
+  bool remoteDisplay() const;
 
   /**
    * @brief Run an action at the next tick instead of now.
@@ -100,6 +121,8 @@ private:
   void processPendingUpdates();
   void flushPendingParents();
   void scheduleParentFlush();
+  void queueParentUpdate(QWidget *child, const QRect *childRect,
+      bool urgent);
 
 private:
   struct PendingUpdate
@@ -107,6 +130,9 @@ private:
     QPointer<QWidget> widget;
     QRegion dirtyRegion;
     QRect dirtyBounds;
+    /* Remote display only: every child rectangle of the burst. */
+    QVector<QRect> childRects;
+    int childRectCompactAt = 0;
     int childUpdateCount = 0;
     bool fullUpdate = false;
     bool collapsedToBounds = false;
@@ -119,7 +145,14 @@ private:
   qint64 parentFlushDeadlineMs_ = 0;
   QHash<QWidget *, PendingUpdate> pendingWidgets_;
   QHash<QWidget *, PendingUpdate> pendingParents_;
-  QHash<QWidget *, qint64> lastParentFlushMs_;
+  struct ParentFlush
+  {
+    qint64 flushMs = 0;
+    qint64 intervalMs = 0;  // Pacing until the parent's next routine flush
+  };
+
+  QHash<QWidget *, ParentFlush> lastParentFlush_;
+  bool remoteDisplay_ = false;
   QHash<const void *, std::function<void()>> pendingActions_;
   int baseIntervalMs_ = 100;     // Base interval (10Hz, as MEDM)
   int currentIntervalMs_ = 100;  // Current interval (may be increased by throttling)

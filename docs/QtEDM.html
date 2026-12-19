@@ -196,6 +196,10 @@ single-instance request options are available only when Qt uses the X11
     <td>Disable audit logging of control widget value changes</td>
   </tr>
   <tr>
+    <td><code>-remoteDisplay auto|on|off</code></td>
+    <td>Repaint only the changed parts of a display, to send less over a network connection. The default, <code>auto</code>, turns this on when <code>DISPLAY</code> names a host, as SSH X11 forwarding sets it. See Remote Display via SSH.</td>
+  </tr>
+  <tr>
     <td><code>-bigMousePointer</code></td>
     <td>Use a larger mouse pointer for accessibility</td>
   </tr>
@@ -224,6 +228,14 @@ single-instance request options are available only when Qt uses the X11
 qtedm -x display.adl</pre>
 
 <p>The <code>-C</code> option compresses all data sent over the SSH connection, which reduces the bandwidth required for X11 protocol traffic. Without compression, high-frequency widget updates can overwhelm the connection and cause sluggish or jerky display behavior.</p>
+
+<p>Over a network X connection QtEDM sends every repainted pixel as an image. When <code>DISPLAY</code> names a host, as SSH sets it (<code>localhost:10.0</code>), QtEDM therefore repaints less:</p>
+<ul>
+  <li>Only the widgets that changed are repainted, and not the area between them.</li>
+  <li>A Text Monitor repaints only the characters that changed.</li>
+  <li>A window that repaints a large area is paced to about 10 million pixels per second, and never slower than twice per second. A full 2560x1440 window of changing text then updates about three times per second. Alarm and disconnect changes are not paced.</li>
+</ul>
+<p>A local display, or a remote desktop such as NoMachine or VNC where <code>DISPLAY</code> is <code>:N</code>, is not affected. Use <code>-remoteDisplay on</code> or <code>-remoteDisplay off</code>, or the <code>QTEDM_REMOTE_DISPLAY</code> environment variable, to override the automatic choice. The automatic choice reads the <code>DISPLAY</code> environment variable.</p>
 
 <p><code>-attach</code> and <code>-cleanup</code> use an X11 root-window request
 protocol and fall back to local mode on Wayland, macOS, and Windows. Each
@@ -1264,6 +1276,10 @@ complete extension list.</p>
   <tr>
     <td><code>QTEDM_NOLOG</code></td>
     <td>Set to a non-empty value other than <code>0</code> to disable control-write audit logging. Equivalent to <code>-nolog</code>.</td>
+  </tr>
+  <tr>
+    <td><code>QTEDM_REMOTE_DISPLAY</code></td>
+    <td><code>auto</code>, <code>on</code> or <code>off</code>: the same as <code>-remoteDisplay</code>, which takes precedence. See Remote Display via SSH.</td>
   </tr>
   <tr>
     <td><code>QTEDM_IMAGE_MEMORY_MB</code></td>

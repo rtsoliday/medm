@@ -101,6 +101,7 @@ typedef int Status;
 #include "soft_pv_registry.h"
 #include "startup_timing.h"
 #include "statistics_window.h"
+#include "update_coordinator.h"
 #include "window_utils.h"
 #include "help_dialog.h"
 #include "cursor_utils.h"
@@ -131,6 +132,7 @@ void printUsage(const QString &program)
       "  [-testExitAfterMs milliseconds]\n"
       "  [-noMsg]\n"
       "  [-nolog]\n"
+      "  [-remoteDisplay auto|on|off]\n"
       "  [display-files]\n"
       "  [&]\n"
       "\n"
@@ -144,6 +146,12 @@ void printUsage(const QString &program)
       "            Explicitly restore the named QtEDM session in execute mode.\n"
       "  -nolog    Disable audit logging of control widget value changes\n"
       "            (can also set QTEDM_NOLOG=1 environment variable)\n"
+      "  -remoteDisplay auto|on|off\n"
+      "            Repaint only the changed parts of a display, to send\n"
+      "            less over a network connection such as ssh -X. The\n"
+      "            default, auto, turns this on when DISPLAY names a host\n"
+      "            (as ssh -X sets it). The QTEDM_REMOTE_DISPLAY\n"
+      "            environment variable takes the same values.\n"
       "\n"
       "Environment Variables:\n"
       "  QTEDM_ARCHIVER_URL=https://host/retrieval\n"
@@ -171,6 +179,9 @@ void printUsage(const QString &program)
       "\n"
       "  QTEDM_NOLOG=1\n"
       "            Disable control-write audit logging.\n"
+      "\n"
+      "  QTEDM_REMOTE_DISPLAY=auto|on|off\n"
+      "            Same as -remoteDisplay, which takes precedence.\n"
       "\n"
       "  QTEDM_TIMING_DIAGNOSTICS=1\n"
       "            Enable startup timing diagnostics. Prints timestamped\n"
@@ -951,6 +962,12 @@ int main(int argc, char *argv[])
     fflush(stdout);
     LegacyFonts::setWidgetDMAliasMode(LegacyFonts::WidgetDMAliasMode::kFixed);
   }
+
+  /* Over a network X connection Qt sends every repainted pixel, so repaint
+   * no more than what changed. */
+  UpdateCoordinator::instance().setRemoteDisplay(useRemoteDisplayPainting(
+      options.remoteDisplay, QGuiApplication::platformName(),
+      QString::fromLocal8Bit(qgetenv("DISPLAY"))));
 
   /* Initialize audit logging for control widget value changes */
   AuditLogger::instance().initialize(options.enableAuditLog);

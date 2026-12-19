@@ -23,7 +23,9 @@
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPaintEvent>
 #include <QPainter>
+#include <QRegion>
 #include <QProcess>
 #include <QPushButton>
 #include <QScreen>
@@ -87,6 +89,7 @@
 #include "text_font_utils.h"
 #include "text_format_utils.h"
 #include "text_monitor_element.h"
+#include "update_coordinator.h"
 #include "text_monitor_runtime.h"
 #include "wave_table_element.h"
 #include "wave_table_runtime.h"
@@ -260,6 +263,7 @@ private slots:
   void legacyOneLineDynamicBlocksKeepLaterObjects();
   void textUpdateShrinksPastExactFit();
   void textMonitorExecuteModeFastPathMatchesPaintAndShrink();
+  void textMonitorRemoteDisplayRepaintsChangedCharacters();
   void tabPageMacrosKeepInnerSpaces();
   void legacyAttributesKeepQuotedBraces();
   void graphicEdgesMatchMedmCoordinates_data();
@@ -1385,6 +1389,113 @@ void TestObserveOnlyControls::
   /* Leaving execute mode restores autoFillBackground and edit-mode text. */
   element.setExecuteMode(false);
   QVERIFY(element.autoFillBackground());
+}
+
+namespace {
+
+class TextMonitorDamageProbe : public QWidget
+{
+public:
+  QRegion paintedRegion;
+
+protected:
+  void paintEvent(QPaintEvent *event) override
+  {
+    paintedRegion |= event->region();
+  }
+};
+
+}  // namespace
+
+/* On a remote display a text monitor asks for less than its whole area.
+ * Every pixel that differs between the old and new text must still lie
+ * inside what it asked to repaint. */
+void TestObserveOnlyControls::
+    textMonitorRemoteDisplayRepaintsChangedCharacters()
+{
+  LegacyFonts::setWidgetDMAliasMode(LegacyFonts::WidgetDMAliasMode::kFixed);
+  struct RemoteGuard
+  {
+    RemoteGuard() { UpdateCoordinator::instance().setRemoteDisplay(true); }
+    ~RemoteGuard() { UpdateCoordinator::instance().setRemoteDisplay(false); }
+  } remoteGuard;
+
+  const QStringList sequence = {
+      QStringLiteral("12345"), QStringLiteral("12346"),
+      QStringLiteral("12356"), QStringLiteral("92356"),
+      QStringLiteral("9235"), QStringLiteral("-9235"),
+      QStringLiteral("-9235.75"), QStringLiteral("-9236.75"),
+      QStringLiteral("1.000e+03"), QStringLiteral("1.000e+04"),
+      QStringLiteral("Wide Will"), QStringLiteral("Wide Mill"),
+      QStringLiteral("ill"), QStringLiteral("lil"),
+      QStringLiteral("a very long status string that is clipped"),
+      QStringLiteral("a very long status string that is clipper"),
+      QStringLiteral("7"), QStringLiteral("77"), QStringLiteral("777"),
+      QStringLiteral("77"),
+  };
+  const Qt::Alignment alignments[] = {Qt::AlignLeft, Qt::AlignHCenter,
+      Qt::AlignRight};
+  const QSize sizes[] = {QSize(120, 20), QSize(200, 44)};
+
+  for (const QSize &size : sizes) {
+    for (Qt::Alignment alignment : alignments) {
+      TextMonitorDamageProbe container;
+      container.resize(260, 80);
+      container.setAutoFillBackground(true);
+      TextMonitorElement element(&container);
+      element.setForegroundColor(Qt::black);
+      element.setBackgroundColor(Qt::white);
+      element.setTextAlignment(alignment | Qt::AlignTop);
+      element.setGeometry(QRect(QPoint(30, 12), size));
+      element.setExecuteMode(true);
+      element.setRuntimeConnected(true);
+      element.setRuntimeText(sequence.first());
+      container.show();
+      QCoreApplication::processEvents();
+      /* Let the first, whole-widget repaint go by. */
+      QTest::qWait(150);
+
+      QImage before(element.size(), QImage::Format_ARGB32);
+      before.fill(Qt::red);
+      element.render(&before);
+      bool sawPartial = false;
+      for (int i = 1; i < sequence.size(); ++i) {
+        container.paintedRegion = QRegion();
+        element.setRuntimeText(sequence.at(i));
+        /* A change in the clipped-off part of the text repaints nothing,
+         * so an empty region after the pacing interval is not a failure;
+         * the pixel comparison below decides. */
+        (void)QTest::qWaitFor([&container]() {
+          return !container.paintedRegion.isEmpty();
+        }, 300);
+        QImage after(element.size(), QImage::Format_ARGB32);
+        after.fill(Qt::red);
+        element.render(&after);
+
+        const QRegion damage =
+            container.paintedRegion.translated(-element.pos());
+        for (int y = 0; y < after.height(); ++y) {
+          for (int x = 0; x < after.width(); ++x) {
+            if (before.pixel(x, y) != after.pixel(x, y)
+                && !damage.contains(QPoint(x, y))) {
+              QFAIL(qPrintable(QStringLiteral(
+                  "\"%1\" -> \"%2\" (alignment %3, %4x%5): pixel %6,%7 "
+                  "changed outside the repainted area")
+                  .arg(sequence.at(i - 1), sequence.at(i))
+                  .arg(int(alignment)).arg(size.width()).arg(size.height())
+                  .arg(x).arg(y)));
+            }
+          }
+        }
+        if (damage.boundingRect().width() < element.width() / 2) {
+          sawPartial = true;
+        }
+        before = after;
+      }
+      /* "12345" -> "12346" and its like repaint well under half. */
+      QVERIFY2(sawPartial, "No text change repainted less than half");
+    }
+  }
 }
 
 void TestObserveOnlyControls::legacyAttributesKeepQuotedBraces()

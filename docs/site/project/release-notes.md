@@ -37,6 +37,7 @@ Changes since QtEDM 1.0.0. `qtedm -version` and **Help > About QtEDM** report th
 - **Graphics drawn as by MEDM's X server.** Ovals cover the pixels of `XFillArc` and `XDrawArc`, dashed and wide lines use 4-pixel dashes and butt caps, outline rectangles thinner than their line width are drawn, display images fill their object without smoothing, and a composite's static graphics stack in display order and are clipped to its object when it has a channel.
 - **Qt warnings go to standard error**, as MEDM's messages do, even when standard error is not a terminal, unless `QT_FORCE_STDERR_LOGGING` is already set. Shell commands inherit that setting.
 - **Large displays fill faster.** When Channel Access delivers more events than QtEDM's inbox holds, each channel keeps its newest value instead of losing the oldest events, which could be a channel's only value, and only elements whose stacking order changed are restacked.
+- **Less traffic over ssh -X.** Over a network X connection QtEDM sends every repainted pixel, so when `DISPLAY` names a host, as SSH X11 forwarding sets it, QtEDM repaints only the widgets that changed and not the area between them, a text monitor repaints only the characters that changed, and a window that repaints a large area is paced to about 10 million pixels per second, never slower than twice per second. Alarm and disconnect changes are not paced. A local display, NoMachine, or VNC is not affected. `-remoteDisplay auto|on|off` or `QTEDM_REMOTE_DISPLAY` overrides the automatic choice. Use `ssh -C` as well.
 
 ### Fixes
 

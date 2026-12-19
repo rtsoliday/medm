@@ -88,6 +88,8 @@ private:
   void updateFontForGeometry();
   void updateActiveFontForRuntimeText();
   void rebuildCachedGlyphRun() const;
+  QRect changedTextRect(const QString &oldText,
+      const TextMonitorAsciiGlyphTable *oldTable) const;
   QColor defaultForegroundColor() const;
   QColor defaultBackgroundColor() const;
   QColor effectiveForegroundColor() const;

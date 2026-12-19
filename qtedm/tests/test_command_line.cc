@@ -51,6 +51,8 @@ private slots:
   void parsesMacrosAndGeometry();
   void requiredOptionValuesAreNotSwallowed();
   void parsesTestAutomationOptions();
+  void parsesRemoteDisplayOption();
+  void recognizesNetworkedDisplayNames();
   void versionReportsBuildEpicsBase();
 };
 
@@ -271,6 +273,83 @@ void TestCommandLine::parsesTestAutomationOptions()
   QCOMPARE(options.testActiveTabId, QStringLiteral("diagnostics"));
   QCOMPARE(options.testExitAfterMs, 250);
   QCOMPARE(options.displayFiles, QStringList{QStringLiteral("screen.adl")});
+}
+
+void TestCommandLine::parsesRemoteDisplayOption()
+{
+  ScopedEnvVar remoteEnv("QTEDM_REMOTE_DISPLAY");
+  qunsetenv("QTEDM_REMOTE_DISPLAY");
+
+  const QStringList bare{QStringLiteral("qtedm")};
+  QCOMPARE(parseCommandLine(bare).remoteDisplay, RemoteDisplayOption::kAuto);
+
+  auto withValue = [](const char *value) {
+    return parseCommandLine(QStringList{
+        QStringLiteral("qtedm"),
+        QStringLiteral("-remoteDisplay"),
+        QString::fromLatin1(value),
+        QStringLiteral("demo.adl"),
+    });
+  };
+  QCOMPARE(withValue("on").remoteDisplay, RemoteDisplayOption::kOn);
+  QCOMPARE(withValue("off").remoteDisplay, RemoteDisplayOption::kOff);
+  QCOMPARE(withValue("auto").remoteDisplay, RemoteDisplayOption::kAuto);
+  QCOMPARE(withValue("on").displayFiles,
+      QStringList{QStringLiteral("demo.adl")});
+  QVERIFY(withValue("on").invalidOption.isEmpty());
+
+  /* A missing or unknown value is an error and is not swallowed. */
+  const CommandLineOptions unknown = withValue("sometimes");
+  QCOMPARE(unknown.invalidOption, QStringLiteral("-remoteDisplay"));
+  const CommandLineOptions missing = parseCommandLine(QStringList{
+      QStringLiteral("qtedm"),
+      QStringLiteral("-remoteDisplay"),
+  });
+  QCOMPARE(missing.invalidOption, QStringLiteral("-remoteDisplay"));
+
+  /* The environment applies only when the option is absent. */
+  qputenv("QTEDM_REMOTE_DISPLAY", "on");
+  QCOMPARE(parseCommandLine(bare).remoteDisplay, RemoteDisplayOption::kOn);
+  QCOMPARE(withValue("off").remoteDisplay, RemoteDisplayOption::kOff);
+  QCOMPARE(withValue("auto").remoteDisplay, RemoteDisplayOption::kAuto);
+  qputenv("QTEDM_REMOTE_DISPLAY", "0");
+  QCOMPARE(parseCommandLine(bare).remoteDisplay, RemoteDisplayOption::kOff);
+  qputenv("QTEDM_REMOTE_DISPLAY", "bogus");
+  QCOMPARE(parseCommandLine(bare).remoteDisplay, RemoteDisplayOption::kAuto);
+  QVERIFY(parseCommandLine(bare).invalidOption.isEmpty());
+}
+
+void TestCommandLine::recognizesNetworkedDisplayNames()
+{
+  /* Local sockets. */
+  QVERIFY(!x11DisplayNameIsNetworked(QString()));
+  QVERIFY(!x11DisplayNameIsNetworked(QStringLiteral(":0")));
+  QVERIFY(!x11DisplayNameIsNetworked(QStringLiteral(":1001.0")));
+  QVERIFY(!x11DisplayNameIsNetworked(QStringLiteral("unix:0")));
+  QVERIFY(!x11DisplayNameIsNetworked(QStringLiteral("unix/:0")));
+  QVERIFY(!x11DisplayNameIsNetworked(
+      QStringLiteral("/private/tmp/launch/org.xquartz:0")));
+  QVERIFY(!x11DisplayNameIsNetworked(QStringLiteral("nonsense")));
+
+  /* Network connections, including the name ssh -X sets. */
+  QVERIFY(x11DisplayNameIsNetworked(QStringLiteral("localhost:10.0")));
+  QVERIFY(x11DisplayNameIsNetworked(QStringLiteral("console7:0")));
+  QVERIFY(x11DisplayNameIsNetworked(QStringLiteral("192.0.2.7:0.0")));
+  QVERIFY(x11DisplayNameIsNetworked(QStringLiteral("tcp/console7:0")));
+  QVERIFY(x11DisplayNameIsNetworked(QStringLiteral("[::1]:11")));
+  QVERIFY(x11DisplayNameIsNetworked(QStringLiteral("console7::0")));
+
+  const QString xcb = QStringLiteral("xcb");
+  const QString sshName = QStringLiteral("localhost:10.0");
+  QVERIFY(useRemoteDisplayPainting(RemoteDisplayOption::kAuto, xcb, sshName));
+  QVERIFY(!useRemoteDisplayPainting(RemoteDisplayOption::kAuto, xcb,
+      QStringLiteral(":0")));
+  /* A stale DISPLAY means nothing on another platform. */
+  QVERIFY(!useRemoteDisplayPainting(RemoteDisplayOption::kAuto,
+      QStringLiteral("offscreen"), sshName));
+  QVERIFY(!useRemoteDisplayPainting(RemoteDisplayOption::kOff, xcb, sshName));
+  QVERIFY(useRemoteDisplayPainting(RemoteDisplayOption::kOn,
+      QStringLiteral("offscreen"), QStringLiteral(":0")));
 }
 
 void TestCommandLine::versionReportsBuildEpicsBase()

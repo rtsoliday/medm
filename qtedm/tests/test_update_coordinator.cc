@@ -38,6 +38,9 @@ private slots:
   void mergesTransparentCompositeAncestors();
   void urgentParentUpdateShortensPacedInterval();
   void collapsesLargeContiguousChildBursts();
+  void remoteDisplayKeepsChildRectsApart();
+  void remoteDisplayRepaintsOnlyRequestedChildRect();
+  void remoteDisplayPacesLargeRepaints();
   void ignoresDestroyedQueuedWidget();
   void replacementAtSameAddressGetsUpdate();
   void circularCacheWraparoundOrder();
@@ -203,6 +206,142 @@ void TestUpdateCoordinator::collapsesLargeContiguousChildBursts()
   }
   QTRY_COMPARE_WITH_TIMEOUT(parent.paintCount, 1, 400);
   QVERIFY(parent.paintedRegion.contains(QRect(0, 0, 160, 128)));
+}
+
+namespace {
+
+/* Remote-display mode is process-wide; switch it back when a test ends. */
+class ScopedRemoteDisplay
+{
+public:
+  ScopedRemoteDisplay()
+  {
+    UpdateCoordinator::instance().setRemoteDisplay(true);
+  }
+  ~ScopedRemoteDisplay()
+  {
+    UpdateCoordinator::instance().setRemoteDisplay(false);
+  }
+};
+
+qint64 regionArea(const QRegion &region)
+{
+  qint64 area = 0;
+  for (const QRect &rect : region) {
+    area += static_cast<qint64>(rect.width()) * rect.height();
+  }
+  return area;
+}
+
+}  // namespace
+
+void TestUpdateCoordinator::remoteDisplayKeepsChildRectsApart()
+{
+  QVERIFY(!UpdateCoordinator::instance().remoteDisplay());
+  ScopedRemoteDisplay remote;
+  QVERIFY(UpdateCoordinator::instance().remoteDisplay());
+
+  /* 100 separated children: more than the 64 that collapse a local burst
+   * into one bounding rectangle. */
+  PaintProbe parent;
+  parent.resize(400, 400);
+  std::vector<std::unique_ptr<PaintProbe>> children;
+  children.reserve(100);
+  for (int i = 0; i < 100; ++i) {
+    auto child = std::make_unique<PaintProbe>();
+    child->setParent(&parent);
+    child->setGeometry((i % 10) * 40, (i / 10) * 40, 16, 16);
+    children.push_back(std::move(child));
+  }
+  parent.show();
+  QCoreApplication::processEvents();
+  parent.paintCount = 0;
+  parent.paintedRegion = QRegion();
+
+  auto &coordinator = UpdateCoordinator::instance();
+  for (const auto &child : children) {
+    coordinator.requestParentUpdate(child.get(), false);
+    /* A repeat adds nothing. */
+    coordinator.requestParentUpdate(child.get(), false);
+  }
+  QTRY_COMPARE_WITH_TIMEOUT(parent.paintCount, 1, 400);
+  for (const auto &child : children) {
+    QVERIFY(parent.paintedRegion.contains(child->geometry()));
+  }
+  QCOMPARE(regionArea(parent.paintedRegion), qint64(100 * 16 * 16));
+  QVERIFY(!parent.paintedRegion.contains(QPoint(20, 20)));
+}
+
+void TestUpdateCoordinator::remoteDisplayRepaintsOnlyRequestedChildRect()
+{
+  ScopedRemoteDisplay remote;
+
+  PaintProbe displayArea;
+  displayArea.resize(160, 100);
+  displayArea.setAutoFillBackground(true);
+  PaintProbe composite;
+  composite.setParent(&displayArea);
+  composite.setGeometry(10, 10, 100, 60);
+  PaintProbe child;
+  child.setParent(&composite);
+  child.setGeometry(20, 5, 60, 20);
+  displayArea.show();
+  QCoreApplication::processEvents();
+  displayArea.paintCount = 0;
+  displayArea.paintedRegion = QRegion();
+
+  auto &coordinator = UpdateCoordinator::instance();
+  coordinator.requestParentUpdateRect(&child, QRect(40, 0, 12, 20));
+  QTRY_COMPARE_WITH_TIMEOUT(displayArea.paintCount, 1, 400);
+  QCOMPARE(displayArea.paintedRegion, QRegion(QRect(70, 15, 12, 20)));
+
+  /* A rectangle past the child's edge is cut to the child, and one wholly
+   * outside it repaints nothing. */
+  displayArea.paintCount = 0;
+  displayArea.paintedRegion = QRegion();
+  coordinator.requestParentUpdateRect(&child, QRect(200, 0, 10, 10));
+  coordinator.requestParentUpdateRect(&child, QRect(50, 10, 40, 40));
+  QTRY_COMPARE_WITH_TIMEOUT(displayArea.paintCount, 1, 400);
+  QCOMPARE(displayArea.paintedRegion, QRegion(QRect(80, 25, 10, 10)));
+}
+
+void TestUpdateCoordinator::remoteDisplayPacesLargeRepaints()
+{
+  ScopedRemoteDisplay remote;
+
+  /* 2000 x 1600 is 3.2 million pixels, paced to 320 ms at 10 million
+   * pixels a second. */
+  PaintProbe parent;
+  parent.resize(2000, 1600);
+  PaintProbe large;
+  large.setParent(&parent);
+  large.setGeometry(0, 0, 2000, 1600);
+  parent.show();
+  QCoreApplication::processEvents();
+
+  auto &coordinator = UpdateCoordinator::instance();
+  parent.paintCount = 0;
+  coordinator.requestParentUpdate(&large, false);
+  QTRY_COMPARE_WITH_TIMEOUT(parent.paintCount, 1, 400);
+
+  QElapsedTimer timer;
+  timer.start();
+  parent.paintCount = 0;
+  coordinator.requestParentUpdate(&large, false);
+  QTRY_COMPARE_WITH_TIMEOUT(parent.paintCount, 1, 1000);
+  QVERIFY2(timer.elapsed() >= 250,
+      qPrintable(QStringLiteral("Large repaint came after %1 ms").arg(
+          timer.elapsed())));
+
+  /* An urgent update is not paced. */
+  timer.restart();
+  parent.paintCount = 0;
+  coordinator.requestParentUpdate(&large, false);
+  coordinator.requestParentUpdate(&large, true);
+  QTRY_COMPARE_WITH_TIMEOUT(parent.paintCount, 1, 400);
+  QVERIFY2(timer.elapsed() < 70,
+      qPrintable(QStringLiteral("Urgent flush took %1 ms").arg(
+          timer.elapsed())));
 }
 
 void TestUpdateCoordinator::ignoresDestroyedQueuedWidget()

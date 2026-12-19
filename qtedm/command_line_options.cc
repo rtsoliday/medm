@@ -27,6 +27,7 @@ QString programName(const QStringList &args)
 CommandLineOptions parseCommandLine(const QStringList &args)
 {
   CommandLineOptions options;
+  bool remoteDisplayFromArgs = false;
 
   const QByteArray testSavePathEnv = qgetenv("QTEDM_TEST_SAVE_PATH");
   if (!testSavePathEnv.isEmpty()) {
@@ -172,10 +173,33 @@ CommandLineOptions parseCommandLine(const QStringList &args)
       } else {
         options.invalidOption = arg;
       }
+    } else if (arg == QLatin1String("-remoteDisplay")) {
+      const std::optional<RemoteDisplayOption> choice =
+          (i + 1) < args.size()
+              ? remoteDisplayOptionFromString(args.at(i + 1))
+              : std::nullopt;
+      if (choice.has_value()) {
+        options.remoteDisplay = *choice;
+        remoteDisplayFromArgs = true;
+        ++i;
+      } else {
+        options.invalidOption = arg;
+      }
     } else if (arg.startsWith(QLatin1Char('-'))) {
       options.invalidOption = arg;
     } else {
       options.displayFiles.push_back(arg);
+    }
+  }
+
+  /* The command line wins over the environment. An unrecognized
+   * environment value leaves the automatic choice in place. */
+  if (!remoteDisplayFromArgs) {
+    const std::optional<RemoteDisplayOption> choice =
+        remoteDisplayOptionFromString(
+            QString::fromLocal8Bit(qgetenv("QTEDM_REMOTE_DISPLAY")));
+    if (choice.has_value()) {
+      options.remoteDisplay = *choice;
     }
   }
 
@@ -191,6 +215,71 @@ CommandLineOptions parseCommandLine(const QStringList &args)
     options.showVersion = true;
   }
   return options;
+}
+
+std::optional<RemoteDisplayOption> remoteDisplayOptionFromString(
+    const QString &value)
+{
+  const QString choice = value.trimmed().toLower();
+  if (choice == QLatin1String("auto")) {
+    return RemoteDisplayOption::kAuto;
+  }
+  if (choice == QLatin1String("on") || choice == QLatin1String("1")) {
+    return RemoteDisplayOption::kOn;
+  }
+  if (choice == QLatin1String("off") || choice == QLatin1String("0")) {
+    return RemoteDisplayOption::kOff;
+  }
+  return std::nullopt;
+}
+
+/* Follows the rule libxcb and Xlib use to pick a transport: an explicit
+ * tcp or inet protocol, or any host name other than "unix", means a
+ * network connection. A name that is a path is a local socket. */
+bool x11DisplayNameIsNetworked(const QString &displayName)
+{
+  QString name = displayName.trimmed();
+  if (name.isEmpty() || name.startsWith(QLatin1Char('/'))) {
+    return false;
+  }
+  const int colon = name.lastIndexOf(QLatin1Char(':'));
+  if (colon < 0) {
+    return false;
+  }
+  QString host = name.left(colon);
+  /* DECnet-style "host::0" leaves one colon on the host. */
+  if (host.endsWith(QLatin1Char(':'))) {
+    host.chop(1);
+  }
+  const int slash = host.indexOf(QLatin1Char('/'));
+  if (slash >= 0) {
+    const QString protocol = host.left(slash).toLower();
+    if (protocol == QLatin1String("unix")) {
+      return false;
+    }
+    if (protocol == QLatin1String("tcp")
+        || protocol == QLatin1String("inet")
+        || protocol == QLatin1String("inet6")) {
+      return true;
+    }
+    host = host.mid(slash + 1);
+  }
+  return !host.isEmpty() && host != QLatin1String("unix");
+}
+
+bool useRemoteDisplayPainting(RemoteDisplayOption option,
+    const QString &platformName, const QString &displayName)
+{
+  switch (option) {
+  case RemoteDisplayOption::kOn:
+    return true;
+  case RemoteDisplayOption::kOff:
+    return false;
+  case RemoteDisplayOption::kAuto:
+    break;
+  }
+  return platformName == QLatin1String("xcb")
+      && x11DisplayNameIsNetworked(displayName);
 }
 
 QStringList parseDisplaySearchPath(const QString &value, QChar separator)

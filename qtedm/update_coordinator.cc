@@ -4,6 +4,57 @@
 
 #include <QWidget>
 
+namespace {
+
+/* Routine repaints of one parent are paced at 10 Hz, as MEDM. */
+constexpr qint64 kParentIntervalMs = 100;
+/* On a remote display a repaint costs in proportion to its pixels, so a
+ * parent that repaints many is paced to about this many per second, and
+ * never slower than 2 Hz. A full 2560x1440 display of changing text then
+ * repaints about three times a second. */
+constexpr qint64 kRemotePixelsPerSecond = 10000000;
+constexpr qint64 kRemoteMaxParentIntervalMs = 500;
+
+/* Unite many rectangles pairwise. Adding them to one growing region
+ * copies it for every rectangle. */
+QRegion regionFromRects(const QVector<QRect> &rects)
+{
+  QVector<QRegion> parts;
+  parts.reserve(rects.size());
+  for (const QRect &rect : rects) {
+    parts.append(QRegion(rect));
+  }
+  while (parts.size() > 1) {
+    QVector<QRegion> merged;
+    merged.reserve((parts.size() + 1) / 2);
+    for (int i = 0; i + 1 < parts.size(); i += 2) {
+      merged.append(parts.at(i).united(parts.at(i + 1)));
+    }
+    if (parts.size() % 2) {
+      merged.append(parts.last());
+    }
+    parts.swap(merged);
+  }
+  return parts.isEmpty() ? QRegion() : parts.first();
+}
+
+qint64 regionPixelCount(const QRegion &region)
+{
+  qint64 pixels = 0;
+  for (const QRect &rect : region) {
+    pixels += static_cast<qint64>(rect.width()) * rect.height();
+  }
+  return pixels;
+}
+
+qint64 remoteParentIntervalMs(qint64 pixels)
+{
+  return std::clamp<qint64>(pixels * 1000 / kRemotePixelsPerSecond,
+      kParentIntervalMs, kRemoteMaxParentIntervalMs);
+}
+
+} // namespace
+
 UpdateCoordinator &UpdateCoordinator::instance()
 {
   static UpdateCoordinator instance;
@@ -70,8 +121,31 @@ void UpdateCoordinator::requestUpdate(QWidget *widget,
  * once per burst so Qt composites all layers in order, including overlays.
  * Routine high-rate updates on the same parent are paced at 10 Hz (100 ms,
  * matching MEDM) while urgent alarm/disconnect updates flush within the 8 ms
- * burst window. */
+ * burst window. On a remote display (setRemoteDisplay) the child rectangles
+ * are kept apart and large repaints are paced more slowly. */
 void UpdateCoordinator::requestParentUpdate(QWidget *child, bool urgent)
+{
+  queueParentUpdate(child, nullptr, urgent);
+}
+
+void UpdateCoordinator::requestParentUpdateRect(QWidget *child,
+    const QRect &childRect, bool urgent)
+{
+  queueParentUpdate(child, &childRect, urgent);
+}
+
+void UpdateCoordinator::setRemoteDisplay(bool remote)
+{
+  remoteDisplay_ = remote;
+}
+
+bool UpdateCoordinator::remoteDisplay() const
+{
+  return remoteDisplay_;
+}
+
+void UpdateCoordinator::queueParentUpdate(QWidget *child,
+    const QRect *childRect, bool urgent)
 {
   if (!child) {
     return;
@@ -79,7 +153,11 @@ void UpdateCoordinator::requestParentUpdate(QWidget *child, bool urgent)
   QWidget *parent = child->parentWidget();
   if (!parent || child->isWindow() || child->autoFillBackground()
       || child->testAttribute(Qt::WA_OpaquePaintEvent)) {
-    child->update();
+    if (childRect) {
+      child->update(*childRect);
+    } else {
+      child->update();
+    }
     return;
   }
   if (!child->isVisible()) {
@@ -89,6 +167,12 @@ void UpdateCoordinator::requestParentUpdate(QWidget *child, bool urgent)
   /* Walk through transparent non-window containers (such as CompositeElement)
    * so all children across composites merge into a single ancestor repaint. */
   QRect rect = child->geometry();
+  if (childRect) {
+    rect = childRect->translated(child->pos()).intersected(rect);
+    if (rect.isEmpty()) {
+      return;
+    }
+  }
   while (parent->parentWidget() && !parent->isWindow()
       && !parent->autoFillBackground()
       && !parent->testAttribute(Qt::WA_OpaquePaintEvent)) {
@@ -101,12 +185,14 @@ void UpdateCoordinator::requestParentUpdate(QWidget *child, bool urgent)
   }
 
   constexpr qint64 kUrgentBurstMs = 8;
-  constexpr qint64 kDenseParentIntervalMs = 100;
   const qint64 nowMs = elapsedTimer_.elapsed();
-  const qint64 lastFlushMs = lastParentFlushMs_.value(parent, -kDenseParentIntervalMs);
   qint64 dueMs = nowMs + kUrgentBurstMs;
-  if (!urgent && (nowMs - lastFlushMs) < kDenseParentIntervalMs) {
-    dueMs = std::max(dueMs, lastFlushMs + kDenseParentIntervalMs);
+  if (!urgent) {
+    const auto last = lastParentFlush_.constFind(parent);
+    if (last != lastParentFlush_.constEnd()
+        && (nowMs - last->flushMs) < last->intervalMs) {
+      dueMs = std::max(dueMs, last->flushMs + last->intervalMs);
+    }
   }
 
   auto &pending = pendingParents_[parent];
@@ -114,6 +200,8 @@ void UpdateCoordinator::requestParentUpdate(QWidget *child, bool urgent)
     pending.widget = parent;
     pending.dirtyRegion = QRegion();
     pending.dirtyBounds = QRect();
+    pending.childRects.clear();
+    pending.childRectCompactAt = 0;
     pending.childUpdateCount = 0;
     pending.collapsedToBounds = false;
     pending.urgent = urgent;
@@ -123,7 +211,24 @@ void UpdateCoordinator::requestParentUpdate(QWidget *child, bool urgent)
     pending.dueMs = std::min(pending.dueMs, dueMs);
   }
   ++pending.childUpdateCount;
-  if (pending.collapsedToBounds) {
+  if (remoteDisplay_) {
+    /* Keep every rectangle: the pixels between them would be sent too.
+     * A child that updates faster than the parent flushes repeats its
+     * rectangle, so fold the list into its region when it grows long. */
+    constexpr int kCompactAt = 4096;
+    if (pending.childRects.isEmpty() || pending.childRects.last() != rect) {
+      pending.childRects.append(rect);
+    }
+    if (pending.childRects.size()
+        > std::max(kCompactAt, pending.childRectCompactAt)) {
+      const QRegion region = regionFromRects(pending.childRects);
+      pending.childRects.clear();
+      for (const QRect &part : region) {
+        pending.childRects.append(part);
+      }
+      pending.childRectCompactAt = 2 * pending.childRects.size();
+    }
+  } else if (pending.collapsedToBounds) {
     pending.dirtyBounds |= rect;
   } else {
     /* On dense contiguous grids QRegion merges adjacent rects into 1-2 bands
@@ -183,7 +288,7 @@ void UpdateCoordinator::flushPendingParents()
   QHash<QWidget *, PendingUpdate> dueNow;
   for (auto it = pendingParents_.begin(); it != pendingParents_.end(); ) {
     if (!it.value().widget) {
-      lastParentFlushMs_.remove(it.key());
+      lastParentFlush_.remove(it.key());
       it = pendingParents_.erase(it);
     } else if (it.value().dueMs <= nowMs + kSlackMs) {
       dueNow.insert(it.key(), it.value());
@@ -192,18 +297,34 @@ void UpdateCoordinator::flushPendingParents()
       ++it;
     }
   }
-  /* Prune expired parent flush timestamps so closed displays never accumulate. */
-  constexpr qint64 kExpireMs = 200;
-  for (auto it = lastParentFlushMs_.begin(); it != lastParentFlushMs_.end(); ) {
-    if ((nowMs - it.value()) > kExpireMs) {
-      it = lastParentFlushMs_.erase(it);
+  /* Prune expired parent flush timestamps so closed displays never
+   * accumulate. One is of no use once its pacing interval has passed. */
+  for (auto it = lastParentFlush_.begin(); it != lastParentFlush_.end(); ) {
+    if ((nowMs - it->flushMs) > 2 * it->intervalMs) {
+      it = lastParentFlush_.erase(it);
     } else {
       ++it;
     }
   }
   for (auto it = dueNow.constBegin(); it != dueNow.constEnd(); ++it) {
     if (QWidget *parent = it.value().widget.data()) {
-      lastParentFlushMs_.insert(it.key(), nowMs);
+      ParentFlush flush;
+      flush.flushMs = nowMs;
+      flush.intervalMs = kParentIntervalMs;
+      if (!it.value().childRects.isEmpty()) {
+        QRegion region = regionFromRects(it.value().childRects);
+        /* Damage queued before the mode was switched on. */
+        if (it.value().collapsedToBounds) {
+          region |= it.value().dirtyBounds;
+        } else {
+          region |= it.value().dirtyRegion;
+        }
+        flush.intervalMs = remoteParentIntervalMs(regionPixelCount(region));
+        lastParentFlush_.insert(it.key(), flush);
+        parent->update(region);
+        continue;
+      }
+      lastParentFlush_.insert(it.key(), flush);
       if (it.value().collapsedToBounds) {
         parent->update(it.value().dirtyBounds);
       } else {

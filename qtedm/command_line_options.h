@@ -29,6 +29,14 @@ enum class RemoteMode {
   kCleanup,
 };
 
+/* How QtEDM repaints when the X display is reached over a network, such as
+ * an ssh -X session (see UpdateCoordinator::setRemoteDisplay). */
+enum class RemoteDisplayOption {
+  kAuto,
+  kOn,
+  kOff,
+};
+
 struct CommandLineOptions {
   bool startInExecuteMode = false;
   bool observeOnly = false;
@@ -47,6 +55,7 @@ struct CommandLineOptions {
   QString macroString;
   QString sessionName;
   RemoteMode remoteMode = RemoteMode::kLocal;
+  RemoteDisplayOption remoteDisplay = RemoteDisplayOption::kAuto;
   QStringList resolvedDisplayFiles;
   QString displayFont = QStringLiteral("alias");
   QString testSaveOutputPath = QStringLiteral("/tmp/qtedmTest.adl");
@@ -67,3 +76,13 @@ QString resolveDisplayFile(const QString &fileArgument);
 QStringList resolveDisplayArguments(const QStringList &files);
 MacroMap parseMacroDefinitionString(const QString &macroString);
 std::optional<GeometrySpec> geometrySpecFromString(const QString &geometry);
+std::optional<RemoteDisplayOption> remoteDisplayOptionFromString(
+    const QString &value);
+/* True when an X11 display name makes the X libraries use a network
+ * connection ("host:0", or "localhost:10.0" as ssh -X sets it), false for
+ * a local socket (":0", "unix:0"). */
+bool x11DisplayNameIsNetworked(const QString &displayName);
+/* Whether to repaint for a remote display: the option decides unless it is
+ * automatic, and then only an X11 platform on a networked display counts. */
+bool useRemoteDisplayPainting(RemoteDisplayOption option,
+    const QString &platformName, const QString &displayName);

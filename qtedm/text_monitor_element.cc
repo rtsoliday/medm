@@ -25,6 +25,9 @@ struct TextMonitorAsciiGlyphTable
   QRawFont rawFont;
   int ascent = 0;
   int height = 0;
+  /* Farthest any glyph's ink reaches past its advance box, in pixels,
+   * with room for antialiasing and a fractional pen position. */
+  int inkMargin = 0;
   std::array<quint32, 128> glyphIds{};
   std::array<qreal, 128> advances{};
 };
@@ -75,9 +78,19 @@ const TextMonitorAsciiGlyphTable *asciiGlyphTableForFont(const QFont &font)
         if (allGood
             && std::abs(sumAll - fm.horizontalAdvance(ascii)) < 0.5
             && std::abs(probeSum - fm.horizontalAdvance(probe)) < 0.5) {
+          qreal overhang = 0.0;
+          for (int i = 0; i < 95; ++i) {
+            const QRectF ink = raw.boundingRect(glyphs[i]);
+            if (ink.isEmpty()) {
+              continue;
+            }
+            overhang = std::max(overhang, -ink.left());
+            overhang = std::max(overhang, ink.right() - advs[i].x());
+          }
           table.rawFont = raw;
           table.ascent = fm.ascent();
           table.height = fm.ascent() + fm.descent();
+          table.inkMargin = static_cast<int>(std::ceil(overhang)) + 2;
           table.valid = true;
         }
       }
@@ -143,6 +156,24 @@ bool fastAsciiWidth(const TextMonitorAsciiGlyphTable *table,
     penX += table->advances[u];
   }
   *widthOut = static_cast<int>(std::lround(penX));
+  return true;
+}
+
+/* Advance of text[0, count) summed as rebuildCachedGlyphRun() sums it, so
+ * the result is exactly the pen position of the glyph that follows. */
+bool asciiAdvance(const TextMonitorAsciiGlyphTable *table,
+    const QString &text, int count, qreal *advanceOut)
+{
+  const QChar *chars = text.constData();
+  qreal penX = 0.0;
+  for (int i = 0; i < count; ++i) {
+    const ushort u = chars[i].unicode();
+    if (u < 0x20 || u > 0x7e) {
+      return false;
+    }
+    penX += table->advances[u];
+  }
+  *advanceOut = penX;
   return true;
 }
 
@@ -495,11 +526,96 @@ void TextMonitorElement::setRuntimeText(const QString &text)
   if (runtimeText_ == text) {
     return;
   }
+  /* On a remote display every repainted pixel crosses the network, and a
+   * new value usually differs from the last in a digit or two. */
+  UpdateCoordinator &coordinator = UpdateCoordinator::instance();
+  const bool remote = coordinator.remoteDisplay();
+  const QString oldText = remote ? runtimeText_ : QString();
+  const TextMonitorAsciiGlyphTable *oldTable = activeGlyphTable_;
   runtimeText_ = text;
   runtimeTextWidthValid_ = false;
   cachedGlyphRunDirty_ = true;
   updateActiveFontForRuntimeText();
-  UpdateCoordinator::instance().requestParentUpdate(this);
+  if (remote) {
+    coordinator.requestParentUpdateRect(this,
+        changedTextRect(oldText, oldTable));
+  } else {
+    coordinator.requestParentUpdate(this);
+  }
+}
+
+/* The part of the widget where painting runtimeText_ differs from painting
+ * oldText, as paintEvent() places the glyphs; the whole widget when that
+ * cannot be told. Leading characters stay put when the text starts at the
+ * same x, and trailing ones when they start at the same pen position. */
+QRect TextMonitorElement::changedTextRect(const QString &oldText,
+    const TextMonitorAsciiGlyphTable *oldTable) const
+{
+  const QRect whole = rect();
+  const TextMonitorAsciiGlyphTable *table = activeGlyphTable_;
+  if (!runtimeConnected_ || !table || !table->valid || table != oldTable
+      || oldText.isEmpty() || runtimeText_.isEmpty()) {
+    return whole;
+  }
+  const int oldSize = oldText.size();
+  const int newSize = runtimeText_.size();
+  qreal oldAdvance = 0.0;
+  qreal newAdvance = 0.0;
+  if (!asciiAdvance(table, oldText, oldSize, &oldAdvance)
+      || !asciiAdvance(table, runtimeText_, newSize, &newAdvance)) {
+    return whole;
+  }
+
+  const QRect cr = contentsRect();
+  const Qt::Alignment hAlign = alignment_ & Qt::AlignHorizontal_Mask;
+  auto originFor = [&](qreal advance) {
+    const int textWidth = static_cast<int>(std::lround(advance));
+    if (hAlign == Qt::AlignHCenter) {
+      return cr.left() + (cr.width() - textWidth) / 2;
+    }
+    if (hAlign == Qt::AlignRight) {
+      return cr.left() + cr.width() - textWidth;
+    }
+    return cr.left();
+  };
+  const int oldX = originFor(oldAdvance);
+  const int newX = originFor(newAdvance);
+  qreal left = std::min(oldX, newX);
+  qreal right = std::max(oldX + oldAdvance, newX + newAdvance);
+
+  const int shortest = std::min(oldSize, newSize);
+  int prefix = 0;
+  if (oldX == newX) {
+    while (prefix < shortest && oldText.at(prefix) == runtimeText_.at(prefix)) {
+      ++prefix;
+    }
+    qreal prefixAdvance = 0.0;
+    asciiAdvance(table, runtimeText_, prefix, &prefixAdvance);
+    left = newX + prefixAdvance;
+  }
+  int suffix = 0;
+  while (suffix < shortest - prefix
+      && oldText.at(oldSize - 1 - suffix)
+          == runtimeText_.at(newSize - 1 - suffix)) {
+    ++suffix;
+  }
+  if (suffix > 0) {
+    qreal oldStart = 0.0;
+    qreal newStart = 0.0;
+    asciiAdvance(table, oldText, oldSize - suffix, &oldStart);
+    asciiAdvance(table, runtimeText_, newSize - suffix, &newStart);
+    if (oldX + oldStart == newX + newStart) {
+      right = newX + newStart;
+    }
+  }
+  if (right <= left) {
+    return whole;
+  }
+  /* A glyph's ink can reach past its advance box. */
+  const int margin = table->inkMargin;
+  const int x0 = static_cast<int>(std::floor(left)) - margin;
+  const int x1 = static_cast<int>(std::ceil(right)) + margin;
+  return QRect(x0, 0, x1 - x0, height()).intersected(whole);
 }
 
 void TextMonitorElement::setRuntimeConnected(bool connected)

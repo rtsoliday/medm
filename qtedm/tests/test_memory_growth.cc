@@ -42,6 +42,9 @@ private slots:
   void caAcceptsDynamicEmptyAndShortWaveforms();
   void caPutDeliversUnchangedNextValue();
   void caSamplesRetainAccessAndClearItOnDisconnect();
+  void caDenialInvalidatesSamplesUntilFreshValue();
+  void caInitialDenialPrecedesFirstValue();
+  void caInboxRetainsReadLossAcrossGrantAtCapacity();
   void pluginDiagnosticsAreBoundedAndDeduplicated();
   void auditViewsAreBoundedAndReleaseOnHide();
   void imageReservationsFollowSharedFrameOwnership();
@@ -779,6 +782,134 @@ void TestMemoryGrowth::caPutDeliversUnchangedNextValue()
   enqueueValue();
   QTRY_VERIFY(manager.callbackEvents_.empty());
   QCOMPARE(observed, QVector<double>({10.0, 10.0}));
+}
+
+void TestMemoryGrowth::caDenialInvalidatesSamplesUntilFreshValue()
+{
+  SharedChannelManager manager;
+  SharedChannelManager::SharedChannel channel;
+  channel.instanceId = 1;
+  channel.connected = true;
+  channel.cachedData.connected = true;
+  channel.cachedData.nativeFieldType = DBF_DOUBLE;
+  channel.cachedData.nativeElementCount = 1;
+  manager.instanceIdToChannel_.insert(1, &channel);
+  manager.subscriptionToChannel_.insert(3, &channel);
+  const auto cleanup = qScopeGuard([&]() {
+    manager.subscriptionToChannel_.clear();
+    manager.instanceIdToChannel_.clear();
+  });
+
+  QVector<double> values;
+  QVector<bool> rights;
+  SharedChannelManager::Subscriber sub;
+  sub.valueCallback = [&](const SharedChannelData &data) {
+    values.append(data.numericValue);
+  };
+  sub.accessRightsCallback = [&](bool canRead, bool) {
+    rights.append(canRead);
+  };
+  channel.subscribers.insert(1, sub);
+  sub.deliveryMode = ChannelDeliveryMode::kRealtime;
+  channel.subscribers.insert(2, sub);
+  manager.handleAccessRights(&channel, true, true);
+  dbr_time_double value{};
+  value.value = 42;
+  event_handler_args args{};
+  args.dbr = &value;
+  args.type = DBR_TIME_DOUBLE;
+  args.count = 1;
+  args.status = ECA_NORMAL;
+  manager.handleValue(&channel, args);
+  manager.handleAccessRights(&channel, true, false);
+  QVERIFY(channel.cachedData.hasValue);
+  QCOMPARE(values, QVector<double>({42, 42}));
+  value.value = 43;
+  manager.handleValue(&channel, args);
+  QVERIFY(channel.passiveDelivery.notifyPending);
+  QVERIFY(channel.realtimeDelivery.notifyPending);
+
+  manager.handleAccessRights(&channel, false, false);
+  QVERIFY(!channel.passiveDelivery.notifyPending);
+  QVERIFY(!channel.realtimeDelivery.notifyPending);
+  QVERIFY(!channel.cachedData.hasValue);
+  QVERIFY(!channel.cachedData.hasTimestamp);
+  QCOMPARE(channel.cachedData.nativeFieldType, short(DBF_DOUBLE));
+  QCOMPARE(channel.cachedData.nativeElementCount, 1L);
+  value.value = 91;
+  value.severity = 2;
+  manager.handleValue(&channel, args);
+  QVERIFY(!channel.cachedData.hasValue);
+  channel.subscribers.insert(3, sub);
+  manager.deliverInitialState(3);
+  QVERIFY(!rights.last());
+  manager.handleAccessRights(&channel, true, false);
+  manager.onDeferredValueNotify(1, ChannelDeliveryMode::kPassive);
+  manager.onDeferredValueNotify(1, ChannelDeliveryMode::kRealtime);
+  manager.deliverInitialState(3);
+  QVERIFY(rights.last());
+  QCOMPARE(values.size(), 2);
+
+  /* Even the last retained value from before denial must be delivered
+   * immediately if it is also the first fresh sample after the grant. */
+  value.value = 43;
+  value.severity = 0;
+  manager.handleValue(&channel, args);
+  QCOMPARE(values, QVector<double>({42, 42, 43, 43, 43}));
+}
+
+void TestMemoryGrowth::caInitialDenialPrecedesFirstValue()
+{
+  SharedChannelManager manager;
+  for (bool rightsFirst : {false, true}) {
+    SharedChannelManager::SharedChannel channel;
+    SharedChannelManager::Subscriber sub;
+    QString events;
+    sub.connectionCallback = [&](bool connected, const SharedChannelData &) {
+      events += connected ? 'C' : 'D';
+    };
+    sub.accessRightsCallback = [&](bool canRead, bool) {
+      events += canRead ? 'R' : 'X';
+    };
+    channel.subscribers.insert(1, sub);
+    if (rightsFirst) {
+      manager.handleAccessRights(&channel, false, false);
+    }
+    manager.handleConnection(&channel, true);
+    manager.handleAccessRights(&channel, false, false);
+    QCOMPARE(events, QStringLiteral("CX"));
+    manager.handleConnection(&channel, false);
+    manager.handleAccessRights(&channel, false, false);
+    manager.handleAccessRights(&channel, true, false);
+    manager.handleConnection(&channel, true);
+    QCOMPARE(events, QStringLiteral("CXDCR"));
+  }
+}
+
+void TestMemoryGrowth::caInboxRetainsReadLossAcrossGrantAtCapacity()
+{
+  SharedChannelManager manager;
+  SharedChannelManager::SharedChannel channel;
+  channel.connected = channel.cachedData.connected = true;
+  channel.instanceId = 1;
+  manager.instanceIdToChannel_.insert(1, &channel);
+  const auto cleanup = qScopeGuard([&]() { manager.instanceIdToChannel_.clear(); });
+  manager.handleAccessRights(&channel, true, true);
+  channel.cachedData.hasValue = true;
+  SharedChannelManager::CallbackEvent rights;
+  rights.kind = SharedChannelManager::CallbackKind::kAccessRights;
+  for (int id = 1; id <= 4096; ++id) {
+    manager.callbackChannels_.insert(id);
+    rights.channelInstanceId = id;
+    manager.queueCallbackEvent(rights);
+  }
+  rights.channelInstanceId = 1;
+  rights.firstFlag = true;
+  manager.queueCallbackEvent(rights);
+  QTRY_VERIFY(manager.callbackEvents_.empty());
+  QVERIFY(channel.connected);
+  QVERIFY(channel.canRead);
+  QVERIFY(!channel.cachedData.hasValue);
 }
 
 void TestMemoryGrowth::caSamplesRetainAccessAndClearItOnDisconnect()

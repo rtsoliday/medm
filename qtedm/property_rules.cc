@@ -228,6 +228,9 @@ QString widgetText(QWidget *target)
   if (auto *text = dynamic_cast<TextElement *>(target)) {
     return text->text();
   }
+  if (auto *monitor = dynamic_cast<TextMonitorElement *>(target)) {
+    return monitor->text();
+  }
   if (auto *plugin = dynamic_cast<PluginElement *>(target)) {
     return plugin->ruleText();
   }
@@ -246,6 +249,11 @@ bool setWidgetText(QWidget *target, const QString &value)
   }
   if (auto *text = dynamic_cast<TextElement *>(target)) {
     text->setText(value);
+    return true;
+  }
+  if (auto *monitor = dynamic_cast<TextMonitorElement *>(target);
+      monitor && monitor->isExecuteMode()) {
+    monitor->setRuleText(value);
     return true;
   }
   if (auto *plugin = dynamic_cast<PluginElement *>(target)) {
@@ -855,6 +863,7 @@ bool PropertyRuleRuntime::start(QString *error)
     for (int inputIndex = 0; inputIndex < state->rule.inputs.size();
          ++inputIndex) {
       const QtedmRuleInput &input = state->rule.inputs.at(inputIndex);
+      const auto slot = input.variable.unicode() - QLatin1Char('A').unicode();
       state->subscriptions[static_cast<std::size_t>(inputIndex)] =
           manager.subscribe(input.channel, DBR_TIME_DOUBLE, 1,
               [this, state, inputIndex](const SharedChannelData &data) {
@@ -864,7 +873,13 @@ bool PropertyRuleRuntime::start(QString *error)
                   const SharedChannelData &) {
                 handleConnection(state, inputIndex, connected);
               },
-              nullptr, ChannelDeliveryMode::kRealtime);
+              [this, state, slot](bool canRead, bool) {
+                state->readDenied[slot] = !canRead;
+                if (!canRead) {
+                  state->hasValue[slot] = false;
+                  applyDisconnected(state);
+                }
+              }, ChannelDeliveryMode::kRealtime);
     }
   }
   evaluationTimer_.start();
@@ -926,6 +941,9 @@ void PropertyRuleRuntime::handleValue(RuleState *state, int inputIndex,
   }
   const std::size_t slot = static_cast<std::size_t>(
       input.variable.unicode() - QLatin1Char('A').unicode());
+  if (state->readDenied[slot]) {
+    return;
+  }
   state->values[slot] = valid ? value : 0.0;
   state->hasValue[slot] = valid;
   state->pending = true;
@@ -946,6 +964,7 @@ void PropertyRuleRuntime::handleConnection(RuleState *state, int inputIndex,
       variable.unicode() - QLatin1Char('A').unicode());
   state->connected[slot] = connected;
   if (!connected) {
+    state->readDenied[slot] = false;
     state->hasValue[slot] = false;
     applyDisconnected(state);
   } else {
@@ -1092,6 +1111,13 @@ void PropertyRuleRuntime::applyResult(const QtedmPropertyRule &rule,
 
 void PropertyRuleRuntime::restoreProperty(QtedmRuleProperty property)
 {
+  if (property == QtedmRuleProperty::kText) {
+    auto *monitor = dynamic_cast<TextMonitorElement *>(target_.data());
+    if (monitor && monitor->isExecuteMode()) {
+      monitor->clearRuleText();
+      return;
+    }
+  }
   const auto it = originalValues_.constFind(static_cast<int>(property));
   if (it != originalValues_.cend()) {
     applyProperty(property, it.value());

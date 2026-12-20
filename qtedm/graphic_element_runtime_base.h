@@ -10,6 +10,7 @@
 #include <QString>
 
 #include "channel_subscription.h"
+#include "monitor_read_access.h"
 #include "text_properties.h"
 #include "element_runtime_traits.h"
 
@@ -157,6 +158,7 @@ private:
   bool channelsNeeded_ = true;
   bool layeringNeeded_ = true;
   bool started_ = false;
+  MonitorReadAccess readAccess_;
   bool initialUpdateReported_ = false;
   /* Set while a value is evaluated: its visibility change waits for the
    * repaint tick. Connection changes still apply at once. */

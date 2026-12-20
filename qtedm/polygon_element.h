@@ -17,6 +17,7 @@ class PolygonElement : public GraphicShapeElement
 {
 public:
   explicit PolygonElement(QWidget *parent = nullptr);
+  void setPaintOnlyVisibility(bool enabled) { paintOnlyVisibility_ = enabled; }
 
   RectangleFill fill() const;
   void setFill(RectangleFill fill);

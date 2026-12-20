@@ -8,6 +8,7 @@
 #include <QString>
 
 #include "channel_subscription.h"
+#include "monitor_read_access.h"
 
 class CompositeElement;
 
@@ -49,6 +50,7 @@ private:
   QByteArray calcPostfix_;
   bool calcValid_ = false;
   bool started_ = false;
+  MonitorReadAccess readAccess_;
   /* Set while a value is evaluated; see applyRuntimeVisibility(). */
   bool deferVisibility_ = false;
   /* The visibility last requested, applied or pending: -1 when unknown. */

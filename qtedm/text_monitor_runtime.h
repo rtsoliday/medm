@@ -5,6 +5,7 @@
 #include <QStringList>
 
 #include "channel_subscription.h"
+#include "monitor_read_access.h"
 
 class TextMonitorElement;
 
@@ -37,6 +38,7 @@ private:
   };
 
   void resetRuntimeState();
+  void subscribe(chtype type, long count);
   void handleChannelConnection(bool connected, const SharedChannelData &data);
   void handleChannelData(const SharedChannelData &data);
   void updateElementDisplay();
@@ -54,6 +56,7 @@ private:
   long elementCount_ = 1;
   bool connected_ = false;
   bool started_ = false;
+  MonitorReadAccess readAccess_;
   ValueKind valueKind_ = ValueKind::kNone;
   double lastNumericValue_ = 0.0;
   bool hasNumericValue_ = false;

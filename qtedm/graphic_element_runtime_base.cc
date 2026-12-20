@@ -169,6 +169,7 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::stop()
 template <typename ElementType, size_t ChannelCount>
 void GraphicElementRuntimeBase<ElementType, ChannelCount>::resetState()
 {
+  readAccess_.reset();
   calcPostfix_.clear();
   calcValid_ = false;
   channelsNeeded_ = true;
@@ -245,7 +246,18 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::subscribeChannel(
       [this, idx](bool connected, const SharedChannelData &data) {
         handleChannelConnection(idx, connected, data);
       },
-      nullptr,
+      [this, idx](bool canRead, bool) {
+        auto &input = channels_[idx];
+        if (!input.connected) {
+          return;
+        }
+        readAccess_.setReadable(element_, canRead, idx);
+        if (!canRead) {
+          input.hasValue = false;
+          input.value = 0.0;
+          evaluateState();
+        }
+      },
       ChannelDeliveryMode::kRealtime);
 }
 
@@ -294,6 +306,7 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::handleChannelConnecti
     channel.status = 0;
     onChannelConnected(channelIndex);
   } else {
+    readAccess_.clear(channelIndex);
     channel.connected = false;
     channel.hasValue = false;
     channel.value = 0.0;
@@ -316,6 +329,9 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::handleChannelData(
 
   ChannelRuntime &channel = channels_[channelIndex];
 
+  if (!readAccess_.acceptSample(data, channelIndex)) {
+    return;
+  }
   /* Extract numeric value from shared data */
   channel.value = channel.subscribedAsString
       ? numberFromChannelText(data.stringValue)
@@ -378,7 +394,7 @@ void GraphicElementRuntimeBase<ElementType, ChannelCount>::evaluateState()
     return;
   }
 
-  if (!ready) {
+  if (!ready || readAccess_.denied()) {
     element_->setRuntimeConnected(false);
     element_->setRuntimeSeverity(kInvalidSeverity);
     applyRuntimeVisibility(true);

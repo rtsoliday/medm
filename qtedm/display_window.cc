@@ -21177,41 +21177,34 @@ void DisplayWindow::scaleAllElements(int oldWidth, int oldHeight,
   for (ArcElement *e : arcElements_) {
     scaleWidget(e);
   }
-  for (LineElement *e : lineElements_) {
-    if (e) {
-      const auto points = originalPolylinePoints_.constFind(e);
-      if (points != originalPolylinePoints_.cend()) {
-        e->setAbsolutePoints(scalePolyPoints(points.value()));
-      } else {
-        scaleWidget(e);
-      }
+  /* The vertices determine the inclusive widget bounds. Applying the ADL
+   * rectangle first shrinks and expands each polygon even at 1:1. Setting
+   * unchanged endpoints also dirties every line crossing the display. */
+  auto scaleVertices = [this, &scalePolyPoints, &scaleWidget](auto *e) {
+    if (!e) {
+      return;
     }
+    const auto points = originalPolylinePoints_.constFind(e);
+    if (points == originalPolylinePoints_.cend()) {
+      scaleWidget(e);
+      if (!dynamic_cast<LineElement *>(e)) {
+        e->setAbsolutePoints(scalePolyPoints(e->absolutePoints()));
+      }
+      return;
+    }
+    const auto scaled = scalePolyPoints(points.value());
+    if (scaled != e->absolutePoints()) {
+      e->setAbsolutePoints(scaled);
+    }
+  };
+  for (LineElement *e : lineElements_) {
+    scaleVertices(e);
   }
   for (PolylineElement *e : polylineElements_) {
-    if (e) {
-      scaleWidget(e);
-      /* Also scale the individual points */
-      QVector<QPoint> sourcePoints = e->absolutePoints();
-      auto pointsIt = originalPolylinePoints_.find(e);
-      if (pointsIt != originalPolylinePoints_.end()) {
-        sourcePoints = pointsIt.value();
-      }
-      QVector<QPoint> scaledPoints = scalePolyPoints(sourcePoints);
-      e->setAbsolutePoints(scaledPoints);
-    }
+    scaleVertices(e);
   }
   for (PolygonElement *e : polygonElements_) {
-    if (e) {
-      scaleWidget(e);
-      /* Also scale the individual points */
-      QVector<QPoint> sourcePoints = e->absolutePoints();
-      auto pointsIt = originalPolylinePoints_.find(e);
-      if (pointsIt != originalPolylinePoints_.end()) {
-        sourcePoints = pointsIt.value();
-      }
-      QVector<QPoint> scaledPoints = scalePolyPoints(sourcePoints);
-      e->setAbsolutePoints(scaledPoints);
-    }
+    scaleVertices(e);
   }
   for (CompositeElement *e : compositeElements_) {
     if (e) {
@@ -28379,7 +28372,8 @@ QJsonObject DisplayWindow::testStateObject() const
         element->visibilityCalc();
     widgetObject[QStringLiteral("foreground")] =
         colorToString(element->color());
-    widgetObject[QStringLiteral("runtime_visible")] = element->isVisible();
+    widgetObject[QStringLiteral("visible")] = element->isRuntimeVisible();
+    widgetObject[QStringLiteral("runtime_visible")] = element->isRuntimeVisible();
     if (runtime) {
       bool hasConfiguredChannel = false;
       bool allConnected = true;
@@ -36378,6 +36372,14 @@ void DisplayWindow::enterExecuteMode()
     if (!element) {
       continue;
     }
+    /* Showing thousands of hidden polygons on a lost circuit makes Qt
+     * recompute sibling damage for each one. An input-transparent shape
+     * on the canvas can instead omit its drawing and share the parent
+     * repaint. Keep QWidget visibility for composites and rule targets. */
+    element->setPaintOnlyVisibility(element->parentWidget() == displayArea_
+        && element->testAttribute(Qt::WA_TransparentForMouseEvents)
+        && element->visibilityMode() != TextVisibilityMode::kStatic
+        && !propertyRuleSets_.contains(element));
     element->setExecuteMode(true);
     if (!polygonRuntimes_.contains(element)) {
       auto *runtime = new PolygonRuntime(element);

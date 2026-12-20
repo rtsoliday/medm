@@ -118,6 +118,7 @@ private:
     std::array<SubscriptionHandle, 12> subscriptions;
     std::array<double, 12> values{};
     std::array<bool, 12> connected{};
+    std::array<bool, 12> readDenied{};
     std::array<bool, 12> hasValue{};
     std::array<char, 1024> postfix{};
     bool postfixValid = false;

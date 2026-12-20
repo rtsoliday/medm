@@ -251,6 +251,7 @@ private slots:
   void compositeChildrenAreNotClipped_data();
   void compositeChildrenAreNotClipped();
   void compositeFileWithChannelClipsToItsContents();
+  void polygonResizeUsesVertexBoundsOnce();
   void compositeWithChannelClipsStaticGraphics();
   void buttonPixmapsMatchMedm_data();
   void buttonPixmapsMatchMedm();
@@ -582,6 +583,46 @@ void TestObserveOnlyControls::compositeFileWithChannelClipsToItsContents()
   QVERIFY2(rectangle->mask().isEmpty(),
       qPrintable(QStringLiteral("masked to %1 px")
           .arg(rectangle->mask().boundingRect().width())));
+}
+
+void TestObserveOnlyControls::polygonResizeUsesVertexBoundsOnce()
+{
+  class CountingPolygon : public PolygonElement
+  {
+  public:
+    using PolygonElement::PolygonElement;
+    int resizes = 0;
+    void resizeEvent(QResizeEvent *event) override
+    {
+      ++resizes;
+      PolygonElement::resizeEvent(event);
+    }
+  };
+
+  auto state = std::make_shared<DisplayState>();
+  DisplayWindow window(QApplication::palette(), QApplication::palette(),
+      QApplication::font(), QApplication::font(),
+      std::weak_ptr<DisplayState>(state));
+  window.setAttribute(Qt::WA_DeleteOnClose, false);
+  auto *shape = new CountingPolygon(window.displayArea_);
+  const QVector<QPoint> vertices{{45, 68}, {59, 82}, {59, 68}, {45, 68}};
+  window.polygonElements_.append(shape);
+  window.recordWidgetOriginalGeometry(shape, QRect(45, 68, 14, 14));
+  window.originalPolylinePoints_.insert(shape, vertices);
+  shape->setAbsolutePoints(vertices);
+  window.show();
+  shape->show();
+  QCoreApplication::processEvents();
+  shape->resizes = 0;
+  window.scaleAllElements(240, 120, 240, 120);
+  QCOMPARE(shape->geometry(), QRect(45, 68, 15, 15));
+  QCOMPARE(shape->resizes, 0);
+  window.scaleAllElements(240, 120, 480, 360);
+  QCOMPARE(shape->geometry(), QRect(90, 204, 29, 43));
+  QCOMPARE(shape->resizes, 1);
+  window.scaleAllElements(240, 120, 240, 120);
+  QCOMPARE(shape->absolutePoints(), vertices);
+  QCOMPARE(shape->resizes, 2);
 }
 
 void TestObserveOnlyControls::compositeChildrenAreNotClipped_data()

@@ -163,6 +163,9 @@ QVector<QPoint> PolygonElement::absolutePoints() const
 
 bool PolygonElement::containsGlobalPoint(const QPoint &point) const
 {
+  if (executeMode_ && !runtimeVisible_) {
+    return false;
+  }
   if (localPolygon_.size() < 2 || !geometry().contains(point)) {
     return false;
   }
@@ -189,7 +192,7 @@ void PolygonElement::paintEvent(QPaintEvent *event)
 {
   Q_UNUSED(event);
 
-  if (localPolygon_.size() < 2) {
+  if ((executeMode_ && !runtimeVisible_) || localPolygon_.size() < 2) {
     return;
   }
 

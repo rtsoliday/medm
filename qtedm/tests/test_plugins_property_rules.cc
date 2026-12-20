@@ -26,9 +26,11 @@
 #include "plugin_manager.h"
 #include "property_rules.h"
 #include "rectangle_element.h"
+#include "rectangle_runtime.h"
 #include "slider_element.h"
 #include "slider_runtime.h"
 #include "text_element.h"
+#include "text_monitor_element.h"
 #include "bar_monitor_element.h"
 #include "heatmap_element.h"
 
@@ -404,6 +406,7 @@ private slots:
   void pvThumbsPluginTracksZeroAndNonzeroValues();
   void providerSubscriptionsWritesArchivesAndShutdown();
   void hostSubscriptionProviderSamplesTrackAccess();
+  void alarmGraphicMasksDeniedSamplesUntilReadableUpdate();
   void hostSubscriptionSoftPvSamplesTrackAccess();
   void observeOnlyBlocksPluginProviderWrites();
   void providerPutAuditOwnership_data();
@@ -415,6 +418,7 @@ private slots:
   void constructionFailureCreatesDiagnosticPlaceholder();
   void rulesParseRoundTripCyclesAndSandbox();
   void rulesEvaluateRateLimitDisconnectAndRestore();
+  void textRuleRestoresLatestMonitorSample();
   void colorRulesPaintAndRestoreBuiltInWidgets();
   void displayRulesAndMissingPluginSurviveSaveAndUndo();
 };
@@ -876,6 +880,56 @@ void TestPluginsPropertyRules::providerSubscriptionsWritesArchivesAndShutdown()
   QCOMPARE(plugin.cancelCount, 2);
   QVERIFY(QtedmPluginManager::instance().loadedPluginIds().isEmpty());
   QVERIFY(!ExtensionObjectRegistry::instance().descriptor(plugin.typeId_));
+}
+
+void TestPluginsPropertyRules::alarmGraphicMasksDeniedSamplesUntilReadableUpdate()
+{
+  FakePlugin plugin;
+  QVERIFY(QtedmPluginManager::instance().registerPluginObject(&plugin));
+  RectangleElement tile;
+  tile.resize(24, 24);
+  tile.setFill(RectangleFill::kSolid);
+  tile.setColorMode(TextColorMode::kAlarm);
+  tile.setChannel(0, QStringLiteral("fake://alarm"));
+  tile.setExecuteMode(true);
+  tile.show();
+  RectangleRuntime runtime(&tile);
+  runtime.start();
+  const auto color = [&]() { return tile.grab().toImage().pixelColor(12, 12); };
+  auto &callbacks = plugin.activeCallbacks;
+  QVERIFY(callbacks.accessRights && callbacks.connection && callbacks.value);
+  QtedmChannelSample sample;
+  sample.connected = sample.canRead = sample.hasValue = sample.isNumeric = true;
+  sample.severity = 0;
+  callbacks.value(sample);
+  QCOMPARE(color(), QColor(0, 205, 0));
+  callbacks.accessRights(true, false);
+  QCOMPARE(color(), QColor(0, 205, 0));
+  callbacks.accessRights(false, false);
+  QCOMPARE(color(), QColor(Qt::black));
+  callbacks.value(sample);
+  QCOMPARE(color(), QColor(Qt::black));
+  callbacks.accessRights(true, false);
+  QCOMPARE(color(), QColor(Qt::black));
+  sample.canRead = false;
+  callbacks.value(sample);
+  QCOMPARE(color(), QColor(Qt::black));
+  sample.canRead = true;
+  sample.hasValue = false;
+  callbacks.value(sample);
+  QCOMPARE(color(), QColor(Qt::black));
+  sample.hasValue = true;
+  sample.severity = 2;
+  callbacks.value(sample);
+  QCOMPARE(color(), QColor(Qt::red));
+  callbacks.accessRights(false, false);
+  callbacks.connection(false, sample);
+  QCOMPARE(color(), QColor(Qt::white));
+  callbacks.connection(true, sample);
+  callbacks.accessRights(false, false);
+  QCOMPARE(color(), QColor(Qt::black));
+  runtime.stop();
+  QCOMPARE(color(), QColor(Qt::white));
 }
 
 void TestPluginsPropertyRules::hostSubscriptionProviderSamplesTrackAccess()
@@ -1460,6 +1514,51 @@ void TestPluginsPropertyRules::rulesEvaluateRateLimitDisconnectAndRestore()
   QVERIFY(target.isEnabled());
   soft.setConnected(pv, false);
   soft.unregisterName(pv);
+}
+
+void TestPluginsPropertyRules::textRuleRestoresLatestMonitorSample()
+{
+  const QString pv = QStringLiteral("__plugins_rules:monitor_rule");
+  auto &soft = SoftPvRegistry::instance();
+  soft.registerName(pv);
+  const auto cleanup = qScopeGuard([&]() { soft.unregisterName(pv); });
+  soft.setConnected(pv, true);
+  soft.publishValue(pv, 0.0);
+  TextMonitorElement monitor;
+  monitor.resize(200, 32);
+  monitor.setExecuteMode(true);
+  monitor.setRuntimeConnected(true);
+  monitor.setRuntimeText(QStringLiteral("42"));
+  QtedmPropertyRule rule;
+  rule.id = QStringLiteral("monitor_text");
+  rule.property = QtedmRuleProperty::kText;
+  rule.expression = QStringLiteral("A>0");
+  rule.trueValue = QStringLiteral("RUNNING");
+  rule.falseValue = QStringLiteral("STOPPED");
+  rule.inputs = {{QLatin1Char('A'), pv, QtedmRuleInputType::kNumber}};
+  QtedmRuleSet rules;
+  rules.rules = {rule};
+  PropertyRuleRuntime runtime(&monitor, rules);
+  QVERIFY(runtime.start());
+  QTRY_COMPARE(monitor.text(), QStringLiteral("STOPPED"));
+  const QImage stopped = monitor.grab().toImage();
+  soft.publishValue(pv, 1.0);
+  QTRY_COMPARE(monitor.text(), QStringLiteral("RUNNING"));
+  QVERIFY(stopped != monitor.grab().toImage());
+  monitor.setRuntimeText(QStringLiteral("91"));
+  QCOMPARE(monitor.text(), QStringLiteral("RUNNING"));
+  soft.setConnected(pv, false);
+  QTRY_COMPARE(monitor.text(), QStringLiteral("91"));
+  soft.setConnected(pv, true);
+  soft.publishValue(pv, 0.0);
+  QTRY_COMPARE(monitor.text(), QStringLiteral("STOPPED"));
+  monitor.setRuntimeText(QStringLiteral("17"));
+  runtime.stop();
+  QCOMPARE(monitor.text(), QStringLiteral("17"));
+  monitor.setRuleText(QString());
+  QVERIFY(monitor.text().isEmpty());
+  monitor.clearRuleText();
+  QCOMPARE(monitor.text(), QStringLiteral("17"));
 }
 
 void TestPluginsPropertyRules::colorRulesPaintAndRestoreBuiltInWidgets()

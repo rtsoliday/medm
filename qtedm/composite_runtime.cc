@@ -92,6 +92,7 @@ void CompositeRuntime::stop()
 
 void CompositeRuntime::resetState()
 {
+  readAccess_.reset();
   /* Reset connection state */
   for (auto &channel : channels_) {
     channel.connected = false;
@@ -156,7 +157,18 @@ void CompositeRuntime::initializeChannels()
         [this, index](bool connected, const SharedChannelData &) {
           handleChannelConnection(index, connected);
         },
-        nullptr,
+        [this, index](bool canRead, bool) {
+          auto &input = channels_[index];
+          if (!input.connected) {
+            return;
+          }
+          readAccess_.setReadable(element_, canRead, index);
+          if (!canRead) {
+            input.hasValue = false;
+            input.value = 0.0;
+            evaluateVisibility();
+          }
+        },
         ChannelDeliveryMode::kRealtime);
   }
 }
@@ -183,6 +195,7 @@ void CompositeRuntime::handleChannelConnection(int index, bool connected)
   channel.connected = connected;
 
   if (!connected) {
+    readAccess_.clear(index);
     channel.hasValue = false;
     channel.value = 0.0;
     channel.severity = 0;
@@ -198,6 +211,9 @@ void CompositeRuntime::handleChannelValue(int index, const SharedChannelData &da
   }
 
   auto &channel = channels_[static_cast<std::size_t>(index)];
+  if (!readAccess_.acceptSample(data, index)) {
+    return;
+  }
   channel.value = data.numericValue;
   channel.severity = data.severity;
   channel.hasValue = data.hasValue;
@@ -259,7 +275,7 @@ void CompositeRuntime::evaluateVisibility()
     return;
   }
 
-  if (!allConnected) {
+  if (!allConnected || readAccess_.denied()) {
     element_->setChannelConnected(false);
     applyRuntimeVisibility(true);
     return;

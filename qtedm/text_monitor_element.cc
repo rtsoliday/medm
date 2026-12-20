@@ -470,6 +470,7 @@ void TextMonitorElement::setExecuteMode(bool execute)
     return;
   }
   executeMode_ = execute;
+  liveTextDuringRule_.reset();
   /* Parent repaints skip autoFillBackground children. In execute mode we paint
    * the background directly so dense text updates batch on the parent instead
    * of triggering per-child sibling walks. */
@@ -523,6 +524,36 @@ void TextMonitorElement::setRuntimeText(const QString &text)
   if (!executeMode_) {
     return;
   }
+  if (liveTextDuringRule_) {
+    liveTextDuringRule_ = text;
+    return;
+  }
+  setDisplayedText(text);
+}
+
+void TextMonitorElement::setRuleText(const QString &text)
+{
+  if (!executeMode_) {
+    return;
+  }
+  /* Preserve the current PV text even if the override is an empty string.
+   * Further samples update it until the rule releases the display. */
+  if (!liveTextDuringRule_) {
+    liveTextDuringRule_ = runtimeText_;
+  }
+  setDisplayedText(text);
+}
+
+void TextMonitorElement::clearRuleText()
+{
+  if (liveTextDuringRule_) {
+    setDisplayedText(*liveTextDuringRule_);
+    liveTextDuringRule_.reset();
+  }
+}
+
+void TextMonitorElement::setDisplayedText(const QString &text)
+{
   if (runtimeText_ == text) {
     return;
   }

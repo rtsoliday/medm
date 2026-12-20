@@ -29,10 +29,14 @@ constexpr size_t kMaximumCallbackBytes = 128 * 1024 * 1024;
 constexpr size_t kMaximumCallbackPayloadBytes = 64 * 1024 * 1024;
 /* Events use this fixed capacity. During overload each active ID may
  * additionally retain its newest value, metadata, disconnect, reconnect and
- * access state. */
+ * last denial and current access state. */
 constexpr size_t kMaximumCallbackEvents = 4096;
 constexpr size_t kCallbackDrainBatch = 64;
 constexpr size_t kCallbackDrainMaximum = 4096;
+/* A lost circuit can queue two lifecycle events per channel. Keep the
+ * time budget but allow a dense display to invalidate its channels in
+ * one turn, before Qt paints a partially disconnected screen. */
+constexpr size_t kDisconnectDrainMaximum = 32768;
 constexpr qint64 kCallbackDrainBudgetMs = 8;
 constexpr qint64 kCallbackLifecycleDrainBudgetMs = 24;
 std::atomic<SharedChannelManager *> gSharedChannelManager{nullptr};
@@ -206,7 +210,7 @@ void SharedChannelManager::deliverInitialState(quint64 subscriptionId)
     }
 
     if (Subscriber *sub = findSubscriber(channel, subscriptionId)) {
-      if (sub->accessRightsCallback) {
+      if (channel->accessKnown && sub->accessRightsCallback) {
         auto callback = sub->accessRightsCallback;
         callback(channel->canRead, channel->canWrite);
       }
@@ -247,19 +251,24 @@ void SharedChannelManager::dispatchConnectionCallbacks(SharedChannel *channel,
     return;
   }
 
-  QList<quint64> subscriberIds;
-  subscriberIds.reserve(channel->subscribers.size());
-  subscriberIds = channel->subscribers.keys();
-
+  const auto subscriberIds = channel->subscribers.keys();
   const SharedChannelData data = channel->cachedData;
   ++channel->dispatchDepth;
   for (quint64 subscriberId : subscriberIds) {
     Subscriber *sub = findSubscriber(channel, subscriberId);
-    if (!sub || !sub->connectionCallback) {
-      continue;
+    if (sub && sub->connectionCallback) {
+      auto callback = sub->connectionCallback;
+      callback(connected, data);
     }
-    auto callback = sub->connectionCallback;
-    callback(connected, data);
+    /* CA can report rights before connection. A connection callback can
+     * replace its subscription when the native type becomes known. */
+    if (connected && channel->accessKnown) {
+      sub = findSubscriber(channel, subscriberId);
+      if (sub && sub->accessRightsCallback) {
+        auto callback = sub->accessRightsCallback;
+        callback(data.canRead, data.canWrite);
+      }
+    }
   }
   --channel->dispatchDepth;
 
@@ -275,9 +284,7 @@ void SharedChannelManager::dispatchValueCallbacks(SharedChannel *channel,
     return;
   }
 
-  QList<quint64> subscriberIds;
-  subscriberIds.reserve(channel->subscribers.size());
-  subscriberIds = channel->subscribers.keys();
+  const auto subscriberIds = channel->subscribers.keys();
 
   const SharedChannelData data = channel->cachedData;
   ++channel->dispatchDepth;
@@ -303,9 +310,7 @@ void SharedChannelManager::dispatchAccessRightsCallbacks(SharedChannel *channel,
     return;
   }
 
-  QList<quint64> subscriberIds;
-  subscriberIds.reserve(channel->subscribers.size());
-  subscriberIds = channel->subscribers.keys();
+  const auto subscriberIds = channel->subscribers.keys();
 
   ++channel->dispatchDepth;
   for (quint64 subscriberId : subscriberIds) {
@@ -619,14 +624,13 @@ void SharedChannelManager::accessRightsCallback(access_rights_handler_args args)
   if (channelInstanceId == 0) {
     return;
   }
-  bool canRead = ca_read_access(args.chid) != 0;
-  bool canWrite = ca_write_access(args.chid) != 0;
-
+  /* Use the event's own rights. Querying libca again can observe a later
+   * grant and takes two extra locks per channel during an outage. */
   CallbackEvent event;
   event.kind = CallbackKind::kAccessRights;
   event.channelInstanceId = channelInstanceId;
-  event.firstFlag = canRead;
-  event.secondFlag = canWrite;
+  event.firstFlag = args.ar.read_access;
+  event.secondFlag = args.ar.write_access;
   manager->queueCallbackEvent(std::move(event));
 }
 
@@ -654,14 +658,14 @@ void SharedChannelManager::queueCallbackEvent(CallbackEvent event,
       const CallbackKey incomingKey(event.channelInstanceId,
           static_cast<int>(event.kind));
       if (lifecycle && (countOverloaded() || bytesOverloaded())) {
-        /* A reconnect must still observe the most recent disconnect at
-         * its original position, invalidating the old connection epoch.
+        /* A reconnect or grant must still observe the most recent
+         * disconnect or denial at its original position.
          * Only inspect this channel's lifecycle events. */
         auto queued = queuedByKey_.find(incomingKey);
         if (queued != queuedByKey_.end()) {
           auto &positions = queued.value();
           auto keep = callbackEvents_.end();
-          if (event.kind == CallbackKind::kConnection && event.firstFlag) {
+          if (event.firstFlag) {
             for (auto it = positions.rbegin(); it != positions.rend(); ++it) {
               if (!(*it)->firstFlag) {
                 keep = *it;
@@ -826,7 +830,11 @@ void SharedChannelManager::drainCallbackEvents()
   QElapsedTimer budget;
   budget.start();
   bool drainingLifecycle = false;
-  for (size_t index = 0; index < kCallbackDrainMaximum; ++index) {
+  bool disconnecting = false;
+  for (size_t index = 0; index < kDisconnectDrainMaximum; ++index) {
+    if (index >= kCallbackDrainMaximum && !disconnecting) {
+      break;
+    }
     const qint64 budgetLimitMs = drainingLifecycle
         ? kCallbackLifecycleDrainBudgetMs : kCallbackDrainBudgetMs;
     if (index >= kCallbackDrainBatch && budget.elapsed() >= budgetLimitMs) {
@@ -842,6 +850,8 @@ void SharedChannelManager::drainCallbackEvents()
     }
     drainingLifecycle = (event.kind == CallbackKind::kConnection
         || event.kind == CallbackKind::kAccessRights);
+    disconnecting = drainingLifecycle && !event.firstFlag
+        && (event.kind == CallbackKind::kConnection || disconnecting);
     switch (event.kind) {
     case CallbackKind::kConnection:
       onConnectionChanged(event.channelInstanceId, event.firstFlag,
@@ -1143,6 +1153,7 @@ void SharedChannelManager::handleConnection(SharedChannel *channel, bool connect
     /* Reset both rights caches for this connection epoch. The inbox may
      * coalesce an intermediate denied-access event during an IOC outage;
      * restoring the same rights must still notify control subscribers. */
+    channel->accessKnown = false;
     channel->canRead = false;
     channel->canWrite = false;
     /* The replacement IOC may publish different types, units and choices.
@@ -1176,7 +1187,8 @@ void SharedChannelManager::handleConnection(SharedChannel *channel, bool connect
 void SharedChannelManager::handleValue(SharedChannel *channel,
     const event_handler_args &args)
 {
-  if (!channel || !args.dbr || args.status != ECA_NORMAL) {
+  if (!channel || !args.dbr || args.status != ECA_NORMAL
+      || (channel->accessKnown && !channel->canRead)) {
     return;
   }
 
@@ -1507,7 +1519,8 @@ void SharedChannelManager::handleValue(SharedChannel *channel,
 void SharedChannelManager::handleControlInfo(SharedChannel *channel,
     const event_handler_args &args)
 {
-  if (!channel || !args.dbr || args.status != ECA_NORMAL) {
+  if (!channel || !args.dbr || args.status != ECA_NORMAL
+      || (channel->accessKnown && !channel->canRead)) {
     return;
   }
 
@@ -1582,13 +1595,51 @@ void SharedChannelManager::handleAccessRights(SharedChannel *channel,
     return;
   }
 
-  bool changed = (channel->canRead != canRead) || (channel->canWrite != canWrite);
+  const bool changed = !channel->accessKnown || channel->canRead != canRead
+      || channel->canWrite != canWrite;
+  if (!changed) {
+    return;
+  }
+  if (channel->connected && channel->accessKnown && !channel->canRead
+      && canRead && channel->channelId) {
+    /* A monitor can post its current value before the access grant
+     * reaches us. We must discard that value while denied, and a static
+     * record may never post again. Renew both subscriptions to obtain
+     * the current value and properties after the grant. */
+    if (channel->subscriptionId) {
+      ca_clear_subscription(channel->subscriptionId);
+      channel->subscriptionId = nullptr;
+    }
+    if (channel->controlSubscriptionId) {
+      ca_clear_subscription(channel->controlSubscriptionId);
+      channel->controlSubscriptionId = nullptr;
+    }
+    channel->subscribed = false;
+    subscribeToChannel(channel);
+    requestControlInfo(channel);
+  }
+  if (!canRead && channel->connected) {
+    /* A late subscriber, a metadata update or a deferred delivery must
+     * never replay the old value. Keep the native type for subscribers
+     * that need to select a different DBR type. */
+    auto &data = channel->cachedData;
+    SharedChannelData empty;
+    empty.connected = true;
+    empty.nativeFieldType = data.nativeFieldType;
+    empty.nativeElementCount = data.nativeElementCount;
+    data = std::move(empty);
+    channel->realtimeDelivery = DeliveryState{};
+    channel->passiveDelivery = DeliveryState{};
+    channel->lastNotifiedSeverity = -1;
+    channel->lastNotifiedString.clear();
+  }
+  channel->accessKnown = true;
   channel->canRead = canRead;
   channel->canWrite = canWrite;
   channel->cachedData.canRead = canRead;
   channel->cachedData.canWrite = canWrite;
 
-  if (changed) {
+  if (channel->connected) {
     /* Notify all subscribers of access rights change */
     dispatchAccessRightsCallbacks(channel, canRead, canWrite);
   }

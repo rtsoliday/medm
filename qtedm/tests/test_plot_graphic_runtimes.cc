@@ -21,6 +21,7 @@
 #include "heatmap_element.h"
 #include "image_element.h"
 #include "plot_export_utils.h"
+#include "polygon_element.h"
 #include "pva_bridge.h"
 #include "rectangle_element.h"
 #include "rectangle_runtime.h"
@@ -55,6 +56,7 @@ private slots:
   void heatmapTracksDimensionsRangeAndTransforms();
   void heatmapBoundsSyntheticPreviewForLargeConfiguredGrids();
   void dynamicGraphicAppliesRuntimeVisibilityAndSeverity();
+  void transparentPolygonVisibilityTracksPaintingAndHitTesting();
   void alarmGraphicWaitsForFirstValueAfterReconnect();
   void alarmGraphicOnTextChannelShowsAlarmColor();
   void imageTracksRuntimeFrameSelection();
@@ -441,6 +443,48 @@ void TestPlotGraphicRuntimes::dynamicGraphicAppliesRuntimeVisibilityAndSeverity(
   QVERIFY(rectangle.isVisible());
   rectangle.setRuntimeConnected(false);
   QVERIFY(!renderWidget(&rectangle).isNull());
+}
+
+void TestPlotGraphicRuntimes::transparentPolygonVisibilityTracksPaintingAndHitTesting()
+{
+  QWidget canvas;
+  canvas.resize(40, 40);
+  QPalette palette = canvas.palette();
+  palette.setColor(QPalette::Window, Qt::blue);
+  canvas.setPalette(palette);
+  canvas.setAutoFillBackground(true);
+  PolygonElement polygon(&canvas);
+  polygon.setAbsolutePoints({{5, 5}, {35, 5}, {35, 35}, {5, 35}});
+  polygon.setForegroundColor(Qt::red);
+  polygon.setVisibilityMode(TextVisibilityMode::kIfNotZero);
+  polygon.setPaintOnlyVisibility(true);
+  canvas.show();
+  polygon.setExecuteMode(true);
+  polygon.setRuntimeConnected(true);
+  const QPoint center(20, 20);
+  const auto color = [&]() { return renderWidget(&canvas).pixelColor(center); };
+  QCOMPARE(color(), QColor(Qt::red));
+  QVERIFY(polygon.containsGlobalPoint(center));
+  polygon.setRuntimeVisible(false);
+  QVERIFY(!polygon.isRuntimeVisible());
+  QVERIFY(!polygon.containsGlobalPoint(center));
+  QCOMPARE(color(), QColor(Qt::blue));
+
+  /* The parent can still hide the actual widget. Disconnection makes
+   * the shape white when the parent becomes visible again. */
+  canvas.hide();
+  polygon.setRuntimeConnected(false);
+  polygon.setRuntimeVisible(true);
+  QVERIFY(!polygon.isRuntimeVisible());
+  canvas.show();
+  QVERIFY(polygon.isRuntimeVisible());
+  QCOMPARE(color(), QColor(Qt::white));
+  polygon.setRuntimeConnected(true);
+  polygon.setRuntimeVisible(false);
+  QCOMPARE(color(), QColor(Qt::blue));
+  polygon.setExecuteMode(false);
+  QVERIFY(polygon.containsGlobalPoint(center));
+  QCOMPARE(color(), QColor(Qt::red));
 }
 
 void TestPlotGraphicRuntimes::alarmGraphicWaitsForFirstValueAfterReconnect()

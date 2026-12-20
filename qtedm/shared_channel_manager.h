@@ -120,6 +120,7 @@ private:
     evid controlSubscriptionId = nullptr;
     bool connected = false;
     bool subscribed = false;
+    bool accessKnown = false;
     bool canRead = false;
     bool canWrite = false;
     SharedChannelData cachedData;

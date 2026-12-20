@@ -72,6 +72,15 @@ void ByteMonitorRuntime::start()
       [this](const SharedChannelData &data) { handleChannelData(data); },
       [this](bool connected, const SharedChannelData &data) {
         handleChannelConnection(connected, data);
+      },
+      [this](bool canRead, bool) {
+        if (!connected_) {
+          return;
+        }
+        readAccess_.setReadable(element_, canRead);
+        if (!canRead) {
+          hasLastValue_ = false;
+        }
       });
 }
 
@@ -89,6 +98,7 @@ void ByteMonitorRuntime::stop()
 
 void ByteMonitorRuntime::resetRuntimeState()
 {
+  readAccess_.reset();
   connected_ = false;
   fieldType_ = -1;
   elementCount_ = 1;
@@ -139,6 +149,7 @@ void ByteMonitorRuntime::handleChannelConnection(bool connected,
       element->setRuntimeSeverity(0);
     });
   } else {
+    readAccess_.clear();
     const bool wasConnected = connected_;
     connected_ = false;
     if (wasConnected) {
@@ -162,6 +173,9 @@ void ByteMonitorRuntime::handleChannelData(const SharedChannelData &data)
     return;
   }
 
+  if (!readAccess_.acceptSample(data)) {
+    return;
+  }
   const quint32 numericValue = static_cast<quint32>(data.numericValue);
   const short severity = data.severity;
 

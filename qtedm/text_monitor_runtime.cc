@@ -78,16 +78,33 @@ void TextMonitorRuntime::start()
    * We start with DBR_TIME_DOUBLE and will resubscribe if needed
    * once we know the native field type. Different DBR types create
    * different shared channels per the user's requirements. */
-  auto &mgr = PvChannelManager::instance();
-  subscription_ = mgr.subscribe(
-      channelName_,
-      DBR_TIME_DOUBLE,  /* Initial type - may be refined */
-      0,                /* Native element count */
+  subscribe(DBR_TIME_DOUBLE, 0);
+}
+
+void TextMonitorRuntime::subscribe(chtype type, long count)
+{
+  subscription_.reset();
+  subscription_ = PvChannelManager::instance().subscribe(
+      channelName_, type, count,
       [this](const SharedChannelData &data) {
         handleChannelData(data);
       },
       [this](bool conn, const SharedChannelData &data) {
         handleChannelConnection(conn, data);
+      },
+      [this](bool canRead, bool) {
+        if (!connected_) {
+          return;
+        }
+        readAccess_.setReadable(element_, canRead);
+        if (!canRead) {
+          hasNumericValue_ = false;
+          hasStringValue_ = false;
+          lastStringValue_.clear();
+          if (element_) {
+            element_->setRuntimeText(QString());
+          }
+        }
       });
 }
 
@@ -103,6 +120,7 @@ void TextMonitorRuntime::stop()
 
 void TextMonitorRuntime::resetRuntimeState()
 {
+  readAccess_.reset();
   connected_ = false;
   valueKind_ = ValueKind::kNone;
   hasNumericValue_ = false;
@@ -161,19 +179,7 @@ void TextMonitorRuntime::handleChannelConnection(bool connected,
       chtype neededType = determineSubscriptionType(nativeFieldType_,
           elementCount_);
       if (neededType != DBR_TIME_DOUBLE) {
-        /* Resubscribe with the appropriate type */
-        auto &mgr = PvChannelManager::instance();
-        subscription_.reset();
-        subscription_ = mgr.subscribe(
-            channelName_,
-            neededType,
-            (neededType == DBR_TIME_CHAR) ? elementCount_ : 1,
-            [this](const SharedChannelData &newData) {
-              handleChannelData(newData);
-            },
-            [this](bool conn, const SharedChannelData &connData) {
-              handleChannelConnection(conn, connData);
-            });
+        subscribe(neededType, neededType == DBR_TIME_CHAR ? elementCount_ : 1);
         return;  /* Wait for new subscription */
       }
     }
@@ -192,6 +198,7 @@ void TextMonitorRuntime::handleChannelConnection(bool connected,
       element_->setRuntimeConnected(true);
     }
   } else {
+    readAccess_.reset();
     hasNumericValue_ = false;
     hasStringValue_ = false;
     nativeFieldType_ = -1;
@@ -209,6 +216,9 @@ void TextMonitorRuntime::handleChannelData(const SharedChannelData &data)
     return;
   }
 
+  if (!readAccess_.acceptSample(data)) {
+    return;
+  }
   /* Update native type info if not already set (for cases where value
    * arrives before or concurrently with connection callback). */
   if (nativeFieldType_ < 0 && data.nativeFieldType >= 0) {

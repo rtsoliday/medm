@@ -159,7 +159,7 @@ void SingleChannelMonitorRuntimeBase<ElementType>::updateRuntimeVisibility(
     Q_UNUSED(fromValue);
     return;
   } else {
-    const bool visible = evaluateVisibility();
+    const bool visible = readAccess_.denied() || evaluateVisibility();
     const int requested = visible ? 1 : 0;
     if (fromValue) {
       if (requested == requestedVisible_) {
@@ -234,6 +234,16 @@ void SingleChannelMonitorRuntimeBase<ElementType>::start()
         [this](const SharedChannelData &data) { handleChannelData(data); },
         [this](bool connected, const SharedChannelData &data) {
           handleChannelConnection(connected, data);
+        },
+        [this](bool canRead, bool) {
+          if (!connected_) {
+            return;
+          }
+          readAccess_.setReadable(element_, canRead);
+          if (!canRead) {
+            hasLastValue_ = false;
+            updateRuntimeVisibility();
+          }
         });
   }
 
@@ -281,6 +291,9 @@ void SingleChannelMonitorRuntimeBase<ElementType>::start()
           DBR_TIME_DOUBLE,
           1,
           [this, idx](const SharedChannelData &data) {
+            if (!readAccess_.acceptSample(data, idx + 1)) {
+              return;
+            }
             auto &channelRef = visibilityChannels_[static_cast<std::size_t>(idx)];
             channelRef.hasValue = data.hasValue;
             channelRef.value = data.numericValue;
@@ -289,11 +302,26 @@ void SingleChannelMonitorRuntimeBase<ElementType>::start()
           [this, idx](bool channelConnected, const SharedChannelData &) {
             auto &channelRef = visibilityChannels_[static_cast<std::size_t>(idx)];
             channelRef.connected = channelConnected;
+            if (!channelConnected) {
+              readAccess_.clear(idx + 1);
+            }
             channelRef.hasValue = false;
             channelRef.value = 0.0;
             updateRuntimeVisibility();
           },
-          nullptr,
+          [this, idx](bool canRead, bool) {
+            auto &input = visibilityChannels_[idx];
+            if (!input.connected) {
+              return;
+            }
+            /* Input zero is the monitor's own value. */
+            readAccess_.setReadable(element_, canRead, idx + 1);
+            if (!canRead) {
+              input.hasValue = false;
+              input.value = 0.0;
+              updateRuntimeVisibility();
+            }
+          },
           ChannelDeliveryMode::kRealtime);
     }
   }
@@ -323,6 +351,7 @@ void SingleChannelMonitorRuntimeBase<ElementType>::stop()
 template <typename ElementType>
 void SingleChannelMonitorRuntimeBase<ElementType>::resetRuntimeState()
 {
+  readAccess_.reset();
   connected_ = false;
   lastValue_ = 0.0;
   hasLastValue_ = false;
@@ -383,6 +412,7 @@ void SingleChannelMonitorRuntimeBase<ElementType>::handleChannelConnection(
     });
     updateRuntimeVisibility();
   } else {
+    readAccess_.clear();
     const bool wasConnected = connected_;
     connected_ = false;
     if (wasConnected) {
@@ -409,6 +439,9 @@ void SingleChannelMonitorRuntimeBase<ElementType>::handleChannelData(const Share
     return;
   }
 
+  if (!readAccess_.acceptSample(data)) {
+    return;
+  }
   const double numericValue = data.numericValue;
   const short severity = data.severity;
 

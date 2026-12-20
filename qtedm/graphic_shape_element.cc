@@ -142,6 +142,10 @@ void GraphicShapeElement::setRuntimeVisible(bool visible)
   }
   runtimeVisible_ = visible;
   onRuntimeVisibilityChanged();
+  if (executeMode_ && paintOnlyVisibility_) {
+    UpdateCoordinator::instance().requestParentUpdate(this, true);
+    return;
+  }
   applyRuntimeVisibility();
 }
 
@@ -164,7 +168,8 @@ void GraphicShapeElement::setVisible(bool visible)
   }
   /* A composite showing its children must not show one that its own
    * dynamic attribute hides. */
-  QWidget::setVisible(visible && designModeVisible_ && runtimeVisible_);
+  QWidget::setVisible(visible && designModeVisible_
+      && (runtimeVisible_ || paintOnlyVisibility_));
 }
 
 /* MEDM's graphics GC uses butt caps and the X default dash list of 4 pixels
@@ -228,7 +233,7 @@ QColor GraphicShapeElement::effectiveForegroundColor() const
 void GraphicShapeElement::applyRuntimeVisibility()
 {
   const bool visible = executeMode_
-      ? (designModeVisible_ && runtimeVisible_)
+      ? (designModeVisible_ && (runtimeVisible_ || paintOnlyVisibility_))
       : designModeVisible_;
   if (isHidden() == visible) {
     QWidget::setVisible(visible);

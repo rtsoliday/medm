@@ -73,6 +73,8 @@ public:
   QString text() const;
 
   void setRuntimeText(const QString &text);
+  void setRuleText(const QString &text);
+  void clearRuleText();
   void setRuntimeConnected(bool connected);
   void setRuntimeSeverity(short severity);
   void setRuntimeLimits(double low, double high);
@@ -83,6 +85,7 @@ protected:
   void paintEvent(QPaintEvent *event) override;
 
 private:
+  void setDisplayedText(const QString &text);
   void updateSelectionVisual();
   void applyPaletteColors();
   void updateFontForGeometry();
@@ -116,6 +119,7 @@ private:
   short runtimeSeverity_ = 0;
   QString designModeText_;
   QString runtimeText_;
+  std::optional<QString> liveTextDuringRule_;
   QFont baseFontForExecuteMode_;  /* Stored base font calculated from "9.876543" */
   std::optional<QFontMetrics> baseFontMetrics_;
   int baseFontIndex_ = -1;

@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "channel_subscription.h"
+#include "monitor_read_access.h"
 #include "runtime_utils.h"
 
 class ByteMonitorElement;
@@ -37,6 +38,7 @@ private:
   QString channelName_;
   SubscriptionHandle subscription_;
   bool started_ = false;
+  MonitorReadAccess readAccess_;
   bool connected_ = false;
   short fieldType_ = -1;
   long elementCount_ = 1;

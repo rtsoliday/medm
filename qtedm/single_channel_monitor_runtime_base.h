@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "channel_subscription.h"
+#include "monitor_read_access.h"
 #include "element_runtime_traits.h"
 #include "runtime_utils.h"
 
@@ -51,6 +52,7 @@ protected:
   QString channelName_;
   SubscriptionHandle subscription_;
   bool started_ = false;
+  MonitorReadAccess readAccess_;
   bool connected_ = false;
   double lastValue_ = 0.0;
   bool hasLastValue_ = false;

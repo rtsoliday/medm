@@ -40,6 +40,10 @@ public:
 
   void setRuntimeConnected(bool connected);
   void setRuntimeVisible(bool visible);
+  bool isRuntimeVisible() const
+  {
+    return isVisible() && (!executeMode_ || runtimeVisible_);
+  }
   void setRuntimeSeverity(short severity);
 
   void setVisible(bool visible) override;
@@ -72,5 +76,6 @@ protected:
   bool designModeVisible_ = true;
   bool runtimeConnected_ = false;
   bool runtimeVisible_ = true;
+  bool paintOnlyVisibility_ = false;
   short runtimeSeverity_ = 0;
 };

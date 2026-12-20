@@ -20894,7 +20894,7 @@ void DisplayWindow::resizeEvent(QResizeEvent *event)
   const auto state = state_.lock();
   bool scaleExecuteResize =
       executeModeActive_ && state && !state->editMode;
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
   scaleExecuteResize = scaleExecuteResize
       || (executeModeActive_
           && QGuiApplication::platformName() == QStringLiteral("cocoa"));
@@ -20956,7 +20956,7 @@ void DisplayWindow::applyLoadedDisplaySize()
   const QSize desiredAreaSize(
       std::max(originalDisplayWidth_, kMinimumDisplayWidth),
       std::max(originalDisplayHeight_, kMinimumDisplayHeight));
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
   if (executeModeActive_
       && QGuiApplication::platformName() == QStringLiteral("cocoa")) {
     QScreen *screen = this->screen();
@@ -21006,7 +21006,7 @@ void DisplayWindow::applyExecuteResizeScale(int newWidth, int newHeight)
   const auto state = state_.lock();
   bool scaleExecuteResize =
       executeModeActive_ && state && !state->editMode;
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
   scaleExecuteResize = scaleExecuteResize
       || (executeModeActive_
           && QGuiApplication::platformName() == QStringLiteral("cocoa"));
@@ -36038,7 +36038,7 @@ void DisplayWindow::enterExecuteMode()
   QTEDM_TIMING_MARK("enterExecuteMode: Starting");
   const bool restoreDisplayUpdates =
       displayArea_ ? displayArea_->updatesEnabled() : false;
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
   /* On Cocoa, disabling updates while Execute-mode child controls are hidden,
    * rebuilt, and shown before the top-level window's first exposure can leave
    * their painting and mouse tracking stale until the window is moved. Keep
@@ -36059,7 +36059,7 @@ void DisplayWindow::enterExecuteMode()
   if (displayArea_) {
     displayArea_->setExecuteMode(true);
   }
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
   /*
    * Cocoa can compositor-scale an oversized window to the visible screen
    * before Qt receives a matching resize.  The pixels then appear fitted, but

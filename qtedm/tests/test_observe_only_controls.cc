@@ -948,7 +948,7 @@ void TestObserveOnlyControls::buttonPixmapsMatchMedm_data()
 
 void TestObserveOnlyControls::buttonPixmapsMatchMedm()
 {
-#if defined(Q_OS_WIN) || defined(Q_OS_MAC)
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
   QSKIP("MEDM's Linux bitmap-font ink bounds do not apply to native outline fonts");
 #endif
   QFETCH(bool, shellCommand);
@@ -3153,7 +3153,7 @@ void TestObserveOnlyControls::oversizedWindowGetsRealOnScreenGeometry()
 
 void TestObserveOnlyControls::oversizedForcedExecuteDisplayStaysFitted()
 {
-#if !defined(Q_OS_MAC)
+#if !defined(Q_OS_MACOS)
   QSKIP("Cocoa oversized-window compositor behavior is macOS-specific");
 #else
   if (QGuiApplication::platformName() != QStringLiteral("cocoa")) {
@@ -3215,7 +3215,7 @@ void TestObserveOnlyControls::oversizedForcedExecuteDisplayStaysFitted()
 
 void TestObserveOnlyControls::modeSwitchReactivatesActiveDisplay()
 {
-#if !defined(Q_OS_MAC)
+#if !defined(Q_OS_MACOS)
   QSKIP("Inactive-window first-click behavior is specific to macOS");
 #else
   auto state = std::make_shared<DisplayState>();
@@ -6327,7 +6327,7 @@ void TestObserveOnlyControls::
 
     QTRY_VERIFY(window.windowHandle());
     QTRY_VERIFY(window.windowHandle()->isExposed());
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
     QTRY_VERIFY(window.isActiveWindow());
 #endif
 
@@ -7020,7 +7020,7 @@ void TestObserveOnlyControls::oversizedRelatedDisplayStaysFitted_data()
 
 void TestObserveOnlyControls::oversizedRelatedDisplayStaysFitted()
 {
-#if !defined(Q_OS_MAC)
+#if !defined(Q_OS_MACOS)
   QSKIP("Cocoa oversized-window compositor behavior is macOS-specific");
 #else
   if (QGuiApplication::platformName() != QStringLiteral("cocoa")) {

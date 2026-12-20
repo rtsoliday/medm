@@ -57,7 +57,7 @@
 #include <memory>
 #include <optional>
 
-#if defined(Q_OS_UNIX) && !defined(Q_OS_MAC)
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
 #include <QAbstractNativeEventFilter>
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
@@ -615,7 +615,7 @@ private:
   double setpointReadback_ = 40.0;
 };
 
-#if defined(Q_OS_UNIX) && !defined(Q_OS_MAC)
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
 constexpr int kMaxCharsInClientMessage = 20;
 
 int ignoreXErrorHandler(Display *, XErrorEvent *)
@@ -739,7 +739,7 @@ class RemoteRequestFilter : public QAbstractNativeEventFilter {
   RequestHandler handler_;
   RemoteDisplayRequestDecoder decoder_;
 };
-#endif  // defined(Q_OS_UNIX) && !defined(Q_OS_MAC)
+#endif  // defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
 
 }  // namespace
 
@@ -782,7 +782,7 @@ int main(int argc, char *argv[])
     options.startInExecuteMode = false;
     options.remoteMode = RemoteMode::kLocal;
   }
-#if defined(Q_OS_UNIX) && !defined(Q_OS_MAC)
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
   RemoteContext remoteContext;
   remoteContext.mode = options.remoteMode;
   std::unique_ptr<RemoteRequestFilter> remoteFilter;
@@ -853,7 +853,7 @@ int main(int argc, char *argv[])
     return 1;
   }
 
-#if defined(Q_OS_UNIX) && !defined(Q_OS_MAC)
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
   if (!options.showVersion && remoteContext.mode != RemoteMode::kLocal) {
     if (QGuiApplication::platformName() != QLatin1String("xcb")) {
       fprintf(stdout,
@@ -2293,7 +2293,7 @@ int main(int argc, char *argv[])
   central->setLayout(layout);
   win.setCentralWidget(central);
 
-#if defined(Q_OS_UNIX) && !defined(Q_OS_MAC)
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
   if (remoteContext.active) {
     remoteContext.hostWindow = static_cast<Window>(win.winId());
     XChangeProperty(remoteContext.display, remoteContext.rootWindow,
@@ -2549,7 +2549,7 @@ int main(int argc, char *argv[])
   QTEDM_TIMING_MARK("Starting event loop");
   const int exitCode = app.exec();
   QTEDM_TIMING_MARK("Event loop exited");
-#if defined(Q_OS_UNIX) && !defined(Q_OS_MAC)
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
   if (remoteFilter) {
     if (QCoreApplication *core = QCoreApplication::instance()) {
       core->removeNativeEventFilter(remoteFilter.get());

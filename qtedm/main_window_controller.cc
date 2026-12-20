@@ -40,7 +40,7 @@ void MainWindowController::setDisplayWindowRegistrar(DisplayWindowRegistrar regi
 
 void MainWindowController::reactivateActiveDisplayAfterModeChange()
 {
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
   const auto state = state_.lock();
   if (!state) {
     return;

@@ -11,7 +11,7 @@
 #include <QTemporaryFile>
 #include <QtGlobal>
 
-#if !defined(Q_OS_WIN) && !defined(Q_OS_MAC)
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
 #include "resources/fonts/adobe_helvetica_24_otb.h"
 #include "resources/fonts/adobe_helvetica_bold_24_otb.h"
 #include "resources/fonts/adobe_times_18_otb.h"
@@ -33,7 +33,7 @@ namespace {
 
 using LegacyFonts::WidgetDMAliasMode;
 
-#if defined(Q_OS_WIN) || defined(Q_OS_MAC)
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
 
 QFont loadSystemFont(const char *family, int pixelSize,
     QFont::StyleHint styleHint, bool fixedPitch, QFont::Weight weight,
@@ -343,7 +343,7 @@ const QStringList &baseFontKeys()
 
 QFont loadBaseFont(const QString &key)
 {
-#if defined(Q_OS_WIN) || defined(Q_OS_MAC)
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
   struct FontSpec {
     const char *key;
     const char *family;

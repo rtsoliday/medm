@@ -17,7 +17,7 @@
 
 namespace {
 
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
 constexpr int kWindowExposureRetryMilliseconds = 10;
 constexpr int kWindowExposureRetryCount = 100;
 
@@ -50,7 +50,7 @@ void runWhenWindowExposed(QWidget *window, std::function<void()> callback)
     return;
   }
 
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
   runWhenWindowExposedImpl(QPointer<QWidget>(window), std::move(callback),
       kWindowExposureRetryCount);
 #else

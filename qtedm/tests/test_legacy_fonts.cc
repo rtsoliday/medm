@@ -96,7 +96,7 @@ void TestLegacyFonts::fixedFontsKeepCellWidths()
   const QFontMetrics metrics(font);
   const QString text = QStringLiteral("The RF water load is used 0123456789");
   int expectedWidth = cellWidth * text.size();
-#if defined(Q_OS_WIN) || defined(Q_OS_MAC)
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
   /* These platforms use native outline fonts instead of the X11 bitmaps.
    * Their cells can have fractional widths, but spaces and other glyphs
    * must still use the same advance without a proportional fallback. */

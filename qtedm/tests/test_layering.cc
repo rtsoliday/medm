@@ -18,7 +18,7 @@ QString steeringFixturePath()
 
 bool matchingTextImages(const QImage &actual, const QImage &reference)
 {
-#if defined(Q_OS_WIN) || defined(Q_OS_MAC)
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
   if (actual.size() != reference.size()) {
     return false;
   }

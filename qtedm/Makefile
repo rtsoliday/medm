@@ -639,6 +639,7 @@ test-ioc: $(OBJ_DIR)/qtedm$(EXEEXT)
 test-visual: $(OBJ_DIR)/qtedm$(EXEEXT) $(QTEDM_VISUAL_TEST_TOOLS)
 	QTEDM_BIN="$(QTEDM_TEST_APP_BIN)" \
 	QTEDM_IMAGE_COMPARE_BIN="$(CURDIR)/$(OBJ_DIR)/qtedm_image_compare$(EXEEXT)" \
+	QTEDM_VISUAL_QT_MAJOR="$(QT_VERSION)" \
 	../tests/run_qtedm_visual_tests.sh $(QTEDM_VISUAL_TEST_ARGS)
 
 clean-tests:

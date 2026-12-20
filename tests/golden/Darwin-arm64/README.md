@@ -33,3 +33,5 @@ address discovery. The fixed prefix does not replace those isolation settings.
 
 `qtedm_visual_tests.py` selects this directory automatically on Darwin arm64.
 Set `QTEDM_VISUAL_GOLDEN_VARIANT` to select a different reviewed variant.
+The Makefile also supplies `QTEDM_VISUAL_QT_MAJOR`; reviewed images under
+`../Darwin-arm64-qt5/` take precedence for Qt5, with this directory as fallback.

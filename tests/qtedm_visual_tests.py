@@ -147,6 +147,15 @@ def resolve_golden_path(repo_root: Path, case: dict,
       else f"{platform.system()}-{platform.machine()}")
   variant = os.environ.get(
       "QTEDM_VISUAL_GOLDEN_VARIANT", default_variant)
+  # Native font rasterization can differ between Qt major versions even on
+  # the same host. Keep shared platform references as the fallback for cases
+  # that do not need a Qt-specific image, and preserve explicit overrides.
+  qt_major = os.environ.get("QTEDM_VISUAL_QT_MAJOR", "")
+  if "QTEDM_VISUAL_GOLDEN_VARIANT" not in os.environ and qt_major:
+    qt_candidate = generic.parent / f"{variant}-qt{qt_major}" / generic.name
+    if qt_candidate.is_file() or (
+        update_goldens and qt_candidate.parent.is_dir()):
+      return qt_candidate
   candidate = generic.parent / variant / generic.name
   if candidate.is_file() or (update_goldens and candidate.parent.is_dir()):
     return candidate

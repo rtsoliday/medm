@@ -1392,8 +1392,16 @@ void TestObserveOnlyControls::
   /* Verify the execute-mode fast shrink matches the exact MEDM < width rule
    * by comparing pixel-for-pixel against an explicit reference paint using
    * medmTextMonitorFontWithWidthCheck(). */
+  /* The element takes its base font from its own height, as MEDM does with
+   * DUMMY_TEXT_FIELD, and not from setFont(), so the reference shrinks from
+   * that font. Native outline fonts mix families, and a larger alias can be
+   * the narrower one, so shrinking from widgetDM_24 need not give the same
+   * font. */
+  const QFont elementBase =
+      medmTextMonitorFont(QStringLiteral("9.876543"), element.size());
+  QVERIFY(!elementBase.family().isEmpty());
   const QFont expectedFont =
-      medmTextMonitorFontWithWidthCheck(base, sample, element.width());
+      medmTextMonitorFontWithWidthCheck(elementBase, sample, element.width());
   QImage refImg(element.size(), QImage::Format_ARGB32);
   refImg.fill(Qt::white);
   {
@@ -1477,6 +1485,7 @@ void TestObserveOnlyControls::
   const Qt::Alignment alignments[] = {Qt::AlignLeft, Qt::AlignHCenter,
       Qt::AlignRight};
   const QSize sizes[] = {QSize(120, 20), QSize(200, 44)};
+  bool sawPartialAnywhere = false;
 
   for (const QSize &size : sizes) {
     for (Qt::Alignment alignment : alignments) {
@@ -1533,10 +1542,17 @@ void TestObserveOnlyControls::
         }
         before = after;
       }
+      sawPartialAnywhere = sawPartialAnywhere || sawPartial;
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
       /* "12345" -> "12346" and its like repaint well under half. */
       QVERIFY2(sawPartial, "No text change repainted less than half");
+#endif
     }
   }
+  /* The native outline fonts of the larger aliases (Times New Roman, Arial)
+   * kern, so their text has no per-character rectangle and repaints whole;
+   * only the sizes that take a fixed-pitch font repaint in part there. */
+  QVERIFY2(sawPartialAnywhere, "No text change repainted less than half");
 }
 
 void TestObserveOnlyControls::legacyAttributesKeepQuotedBraces()

@@ -566,6 +566,7 @@ def run_case(case: dict, repo_root: Path, qtedm_bin: Path, cavput_bin: Path,
   ready_path = temp_dir / f"{case['name']}.ready"
   state_path = temp_dir / f"{case['name']}.json"
   actions_path = temp_dir / f"{case['name']}.actions.json"
+  snapshot_path = temp_dir / f"{case['name']}.qtedm-snapshot.json"
   archive_server: Optional[ArchiveFixtureServer] = None
   process: Optional[subprocess.Popen] = None
   resources: Optional[OwnedProcessResourceLog] = None
@@ -605,6 +606,9 @@ def run_case(case: dict, repo_root: Path, qtedm_bin: Path, cavput_bin: Path,
     actions_path.write_text(
         json.dumps(normalized_actions, indent=2), encoding="utf-8")
     command[1:1] = ["-testActions", native_child_path(actions_path)]
+  if case.get("pv_snapshot") is not None:
+    command[1:1] = [
+        "-testSavePvSnapshot", native_child_path(snapshot_path)]
 
   for write in case.get("pre_writes", []):
     pv = prefix_channel_name(write["pv"], prefix)
@@ -673,22 +677,117 @@ def run_case(case: dict, repo_root: Path, qtedm_bin: Path, cavput_bin: Path,
       resources.finish()
     if archive_server is not None:
       archive_server.close()
+    # Writes that put the IOC back as the case found it. They run whether
+    # or not the case got as far as its own checks.
+    for write in case.get("post_writes", []):
+      pv = prefix_channel_name(write["pv"], prefix)
+      if provider == "pva" and pvput_bin is not None:
+        run_pvput(pvput_bin, pv, str(write["value"]))
+      else:
+        run_cavput(cavput_bin, pv, str(write["value"]))
 
   if process.returncode != 0:
     raise CaseFailure(
         f"qtedm exited with status {process.returncode} for case {case['name']}\n"
         f"STDOUT:\n{stdout}\nSTDERR:\n{stderr}")
 
+  # Optional checks on what QtEDM wrote to stderr, for diagnostics that have
+  # no widget state to inspect (for example Channel Access exceptions).
+  for needle in case.get("stderr_contains", []):
+    if needle not in stderr:
+      raise CaseFailure(
+          f"Case {case['name']} expected stderr to contain {needle!r}\n"
+          f"QTEDM STDERR:\n{stderr}")
+  for needle in case.get("stderr_excludes", []):
+    if needle in stderr:
+      raise CaseFailure(
+          f"Case {case['name']} expected stderr not to contain {needle!r}\n"
+          f"QTEDM STDERR:\n{stderr}")
+
   if not state_path.is_file():
     raise CaseFailure(f"Missing state dump for case {case['name']}: {state_path}")
 
   state_data = json.loads(state_path.read_text(encoding="utf-8"))
   try:
+    assert_message_window(case, state_data)
+    assert_pv_snapshot(case, snapshot_path, prefix)
     assert_case_state(case, state_data, prefix, provider)
     verify_pv_values(case, provider, prefix, caget_bin, pvget_bin)
   except CaseFailure as exc:
     raise CaseFailure(
         f"{exc}\nQTEDM STDOUT:\n{stdout}\nQTEDM STDERR:\n{stderr}") from exc
+
+
+def assert_pv_snapshot(case: dict, snapshot_path: Path, prefix: str) -> None:
+  """Checks the optional "pv_snapshot" expectations of a case.
+
+  QtEDM saves the snapshot with -testSavePvSnapshot, which runs the same
+  capture as File > Save PV Snapshot.
+  """
+  expected = case.get("pv_snapshot")
+  if expected is None:
+    return
+  if not snapshot_path.is_file():
+    raise CaseFailure(
+        f"Case {case['name']} wrote no PV snapshot: {snapshot_path}")
+  document = json.loads(snapshot_path.read_text(encoding="utf-8"))
+  entries = {
+      entry.get("pv"): entry for entry in document.get("entries", [])
+  }
+  minimum = expected.get("min_entries")
+  if minimum is not None and len(entries) < minimum:
+    raise CaseFailure(
+        f"Case {case['name']} snapshot has {len(entries)} PVs, expected at "
+        f"least {minimum}")
+  for want in expected.get("entries", []):
+    pv = prefix_channel_name(want["pv"], prefix)
+    entry = entries.get(pv)
+    if entry is None:
+      raise CaseFailure(
+          f"Case {case['name']} snapshot has no entry for {pv}")
+    if "connected" in want and entry.get("connected") != want["connected"]:
+      raise CaseFailure(
+          f"Case {case['name']} snapshot {pv} connected="
+          f"{entry.get('connected')}, expected {want['connected']}")
+    if "numeric_value" in want:
+      tolerance = float(want.get("numeric_tolerance", 1e-9))
+      actual = entry.get("value")
+      if not isinstance(actual, (int, float)) or abs(
+          float(actual) - float(want["numeric_value"])) > tolerance:
+        raise CaseFailure(
+            f"Case {case['name']} snapshot {pv} value={actual!r}, expected "
+            f"{want['numeric_value']}")
+    if "string_value" in want and entry.get("value") != want["string_value"]:
+      raise CaseFailure(
+          f"Case {case['name']} snapshot {pv} value={entry.get('value')!r}, "
+          f"expected {want['string_value']!r}")
+
+
+def assert_message_window(case: dict, state_data: dict) -> None:
+  """Checks the optional "message_window" expectations of a case."""
+  expected = case.get("message_window")
+  if expected is None:
+    return
+  actual = state_data.get("message_window")
+  if not isinstance(actual, dict):
+    raise CaseFailure(
+        f"Case {case['name']} has no message_window in the state dump")
+  text = str(actual.get("text", ""))
+  if "visible" in expected and actual.get("visible") != expected["visible"]:
+    raise CaseFailure(
+        f"Case {case['name']} expected message window visible="
+        f"{expected['visible']}, got {actual.get('visible')}\n"
+        f"MESSAGE WINDOW TEXT:\n{text}")
+  for needle in expected.get("text_contains", []):
+    if needle not in text:
+      raise CaseFailure(
+          f"Case {case['name']} expected the message window to contain "
+          f"{needle!r}\nMESSAGE WINDOW TEXT:\n{text}")
+  for needle in expected.get("text_excludes", []):
+    if needle in text:
+      raise CaseFailure(
+          f"Case {case['name']} expected the message window not to contain "
+          f"{needle!r}\nMESSAGE WINDOW TEXT:\n{text}")
 
 
 def main() -> int:
@@ -766,7 +865,8 @@ def main() -> int:
       if str(case.get("provider", "ca")).lower() == "pva":
         raise CaseFailure(f"Case {case['name']} use_ioc:false supports CA only")
       if any(case.get(field) for field in (
-          "pre_writes", "writes", "verify_pvs", "restart_provider", "actions")):
+          "pre_writes", "writes", "post_writes", "verify_pvs",
+          "restart_provider", "actions")):
         raise CaseFailure(
             f"Case {case['name']} use_ioc:false cannot write, verify, "
             "restart PVs, or run actions")

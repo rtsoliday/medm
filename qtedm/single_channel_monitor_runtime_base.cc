@@ -481,13 +481,25 @@ void SingleChannelMonitorRuntimeBase<ElementType>::handleChannelData(const Share
   }
 
   if (!std::isfinite(numericValue)) {
+    /* NaN or infinity is not a reading. Keeping the last good value on
+     * screen would show stale data as live, so the element is told it has
+     * none. The next finite value is then always delivered. */
+    if (hasLastValue_) {
+      hasLastValue_ = false;
+      invokeOnElement([](ElementType *element) {
+        element->clearRuntimeValue();
+      });
+    }
     return;
   }
 
   if (controlInfoApplied) {
     hasLastValue_ = false;
   }
-  if (!hasLastValue_ || std::abs(numericValue - lastValue_) > 1e-12) {
+  /* Any change counts. A fixed threshold here hid real changes in small
+   * values such as ion chamber currents; each element decides for itself
+   * what is too small to redraw, relative to its own range. */
+  if (!hasLastValue_ || numericValue != lastValue_) {
     lastValue_ = numericValue;
     hasLastValue_ = true;
     if (!initialUpdateTracked_) {

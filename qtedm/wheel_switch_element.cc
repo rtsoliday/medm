@@ -699,6 +699,17 @@ void WheelSwitchElement::setRuntimePrecision(int precision)
   }
 }
 
+void WheelSwitchElement::clearRuntimeValue()
+{
+  if (!hasRuntimeValue_) {
+    return;
+  }
+  hasRuntimeValue_ = false;
+  if (executeMode_) {
+    UpdateCoordinator::instance().requestUpdate(this, QRegion(rect()));
+  }
+}
+
 void WheelSwitchElement::setRuntimeValue(double value)
 {
   if (!executeMode_) {

@@ -492,6 +492,17 @@ void ThermometerElement::setRuntimeValue(double value)
   }
 }
 
+void ThermometerElement::clearRuntimeValue()
+{
+  if (!hasRuntimeValue_) {
+    return;
+  }
+  hasRuntimeValue_ = false;
+  if (executeMode_ && runtimeConnected_) {
+    UpdateCoordinator::instance().requestUpdate(this, dynamicRegion());
+  }
+}
+
 void ThermometerElement::setRuntimeLimits(double low, double high)
 {
   if (!std::isfinite(low) || !std::isfinite(high)) {

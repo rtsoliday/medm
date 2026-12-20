@@ -203,11 +203,21 @@ void SliderRuntime::handleChannelData(const SharedChannelData &data)
   }
 
   if (!std::isfinite(numericValue)) {
+    /* NaN or infinity is not a reading. Keeping the last good value on
+     * screen would show stale data as live, so the element is told it has
+     * none. The next finite value is then always delivered. */
+    if (hasLastValue_) {
+      hasLastValue_ = false;
+      invokeOnElement([](SliderElement *element) {
+        element->clearRuntimeValue();
+      });
+    }
     return;
   }
 
-  if (showNextValue_ || !hasLastValue_
-      || std::abs(numericValue - lastValue_) > 1e-12) {
+  /* Any change counts; the element decides what is too small to
+   * redraw, relative to its own range. */
+  if (showNextValue_ || !hasLastValue_ || numericValue != lastValue_) {
     showNextValue_ = false;
     lastValue_ = numericValue;
     hasLastValue_ = true;
@@ -256,8 +266,6 @@ void SliderRuntime::handleActivation(double value)
 
   /* Use SharedChannelManager for the put operation */
   if (!PvChannelManager::instance().putValue(channelName_, value, false)) {
-    qWarning() << "Failed to write slider value" << value << "to"
-               << channelName_;
     return;
   }
   showNextValue_ = true;

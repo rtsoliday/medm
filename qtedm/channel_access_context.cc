@@ -9,6 +9,8 @@
 
 #include <cadef.h>
 
+#include "ca_exception_handler.h"
+#include "qtedm_logging.h"
 #include "startup_timing.h"
 
 namespace {
@@ -87,11 +89,20 @@ void ChannelAccessContext::initialize()
    * to marshal data to the main Qt thread for UI updates. */
   int status = ca_context_create(ca_enable_preemptive_callback);
   if (status != ECA_NORMAL) {
-    qWarning() << "Failed to initialize EPICS Channel Access context:" << ca_message(status);
+    qCWarning(qtedmOperatorLog) << "Failed to initialize EPICS Channel Access context:" << ca_message(status);
     return;
   }
 
   initialized_ = true;
+
+  /* Without a handler of our own, the CA library's default one calls abort()
+   * on any exception that is not a warning, which would end every display
+   * this process owns. Report exceptions and carry on, as MEDM does. */
+  status = CaExceptionHandler::install();
+  if (status != ECA_NORMAL) {
+    qWarning() << "Failed to install the Channel Access exception handler:"
+               << ca_message(status);
+  }
 
   /* With preemptive callbacks, we don't need FD registration or polling.
    * CA will process events on its own thread and invoke our callbacks

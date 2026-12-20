@@ -427,12 +427,25 @@ void LedMonitorElement::setRuntimeValue(double value)
   if (!std::isfinite(value)) {
     return;
   }
-  if (hasRuntimeValue_ && qFuzzyCompare(runtimeValue_ + 1.0, value + 1.0)) {
+  /* Exactly equal only: a fuzzy comparison treated small values that
+   * differ, such as 2e-13 and 8e-13, as the same. */
+  if (hasRuntimeValue_ && runtimeValue_ == value) {
     return;
   }
   runtimeValue_ = value;
   hasRuntimeValue_ = true;
   UpdateCoordinator::instance().requestUpdate(this);
+}
+
+void LedMonitorElement::clearRuntimeValue()
+{
+  if (!hasRuntimeValue_) {
+    return;
+  }
+  hasRuntimeValue_ = false;
+  if (executeMode_) {
+    UpdateCoordinator::instance().requestUpdate(this);
+  }
 }
 
 void LedMonitorElement::setRuntimeLimits(double low, double high)

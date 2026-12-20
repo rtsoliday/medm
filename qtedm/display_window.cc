@@ -5,6 +5,7 @@
 #include "channel_access_context.h"
 #include "command_line_options.h"
 #include "extension_object_registry.h"
+#include "qtedm_logging.h"
 #include "startup_timing.h"
 #include "audit_logger.h"
 #include "pv_channel_manager.h"
@@ -1662,7 +1663,7 @@ void DisplayWindow::printDisplay()
   // Render the display area to the printer
   QPainter painter;
   if (!painter.begin(printer_.get())) {
-    qWarning() << "Failed to open printer for painting";
+    qCWarning(qtedmOperatorLog) << "Failed to open printer for painting";
     return;
   }
 
@@ -12416,7 +12417,8 @@ bool DisplayWindow::fetchCaPvInfoArray(chid channelId,
 
 
 bool DisplayWindow::populatePvInfoDetails(const QString &channelName, chid existingChid,
-  PvInfoChannelDetails &details) const
+  PvInfoChannelDetails &details, bool waitForConnection,
+  bool fetchRelatedFields) const
 {
   details = PvInfoChannelDetails{};
   details.name = channelName;
@@ -12485,6 +12487,9 @@ bool DisplayWindow::populatePvInfoDetails(const QString &channelName, chid exist
   bool createdChannel = false;
   if (existingChid && ca_state(existingChid) == cs_conn) {
     channelId = existingChid;
+  } else if (!waitForConnection) {
+    details.error = QStringLiteral("Channel is not connected.");
+    return false;
   } else {
     QByteArray nameBytes = trimmed.toLatin1();
     if (nameBytes.isEmpty()) {
@@ -12625,8 +12630,11 @@ bool DisplayWindow::populatePvInfoDetails(const QString &channelName, chid exist
     fetchCaPvInfoArray(channelId, details);
   }
 
-  details.desc = fetchPvInfoRelatedField(trimmed, QStringLiteral(".DESC"));
-  details.recordType = fetchPvInfoRelatedField(trimmed, QStringLiteral(".RTYP"));
+  if (fetchRelatedFields) {
+    details.desc = fetchPvInfoRelatedField(trimmed, QStringLiteral(".DESC"));
+    details.recordType =
+        fetchPvInfoRelatedField(trimmed, QStringLiteral(".RTYP"));
+  }
   details.error.clear();
   return true;
 }
@@ -12675,7 +12683,8 @@ QStringList DisplayWindow::snapshotChannelNames() const
 }
 
 bool DisplayWindow::captureSnapshotEntry(const QString &channelName,
-    PvSnapshotEntry &entry, QString *warning) const
+    PvSnapshotEntry &entry, QString *warning,
+    const PvSnapshotChannels *channels) const
 {
   entry = PvSnapshotEntry{};
   entry.pvName = channelName.trimmed();
@@ -12688,8 +12697,17 @@ bool DisplayWindow::captureSnapshotEntry(const QString &channelName,
       : parsed.protocol == PvProtocol::kPva
           ? QStringLiteral("pva") : QStringLiteral("ca");
 
+  /* A snapshot has no use for the record's DESC and RTYP, which cost two
+   * more channels for each PV. */
+  chid knownChannel = nullptr;
+  bool waitForConnection = true;
+  if (channels && channels->state(entry.pvName, &knownChannel)
+          != PvSnapshotChannels::State::kNotManaged) {
+    waitForConnection = false;
+  }
   PvInfoChannelDetails details;
-  const bool populated = populatePvInfoDetails(entry.pvName, nullptr, details);
+  const bool populated = populatePvInfoDetails(entry.pvName, knownChannel,
+      details, waitForConnection, false);
   entry.connected = details.connected;
   entry.writeAccess = details.writeAccess;
   entry.fieldType = details.fieldType;
@@ -12876,6 +12894,33 @@ bool DisplayWindow::restoreSnapshotEntry(const PvSnapshotEntry &entry,
   return ok;
 }
 
+void DisplayWindow::captureSnapshotEntries(const QStringList &names,
+    QVector<PvSnapshotEntry> *entries, QStringList *warnings) const
+{
+  const PvSnapshotChannels channels(names);
+  int notCaptured = 0;
+  for (const QString &name : names) {
+    if (channels.timeBudgetExceeded()) {
+      ++notCaptured;
+      continue;
+    }
+    PvSnapshotEntry entry;
+    QString warning;
+    if (captureSnapshotEntry(name, entry, &warning, &channels) && entries) {
+      entries->append(entry);
+    }
+    if (!warning.isEmpty() && warnings) {
+      warnings->append(warning);
+    }
+  }
+  if (notCaptured > 0 && warnings) {
+    warnings->append(QStringLiteral(
+        "%1 PV(s) were not captured: the snapshot took longer than %2 "
+        "seconds.").arg(notCaptured)
+        .arg(PvSnapshotChannels::kTimeBudgetSeconds, 0, 'f', 0));
+  }
+}
+
 void DisplayWindow::savePvSnapshot()
 {
   const QStringList channels = snapshotChannelNames();
@@ -12898,37 +12943,51 @@ void DisplayWindow::savePvSnapshot()
   const QString filePath =
       PvSnapshot::ensureDefaultFileExtension(selectedPath);
 
-  PvSnapshotDocument document;
-  document.createdAt = QDateTime::currentDateTimeUtc();
-  document.displayPath = filePath_;
   QStringList warnings;
-  for (const QString &channel : channels) {
-    PvSnapshotEntry entry;
-    QString warning;
-    if (captureSnapshotEntry(channel, entry, &warning)) {
-      document.entries.append(entry);
-    }
-    if (!warning.isEmpty()) {
-      warnings.append(warning);
-    }
-  }
-  if (document.entries.isEmpty()) {
-    QMessageBox::warning(this, QStringLiteral("Save PV Snapshot"),
-        QStringLiteral("No representable PV values could be captured."));
-    return;
-  }
   QString error;
-  if (!PvSnapshot::save(filePath, document, &error)) {
-    QMessageBox::critical(this, QStringLiteral("Save PV Snapshot"), error);
+  int savedCount = 0;
+  if (!savePvSnapshotToPath(filePath, &warnings, &error, &savedCount)) {
+    if (savedCount == 0 && error.isEmpty()) {
+      QMessageBox::warning(this, QStringLiteral("Save PV Snapshot"),
+          QStringLiteral("No representable PV values could be captured."));
+    } else {
+      QMessageBox::critical(this, QStringLiteral("Save PV Snapshot"), error);
+    }
     return;
   }
   QString message = QStringLiteral("Saved %1 deduplicated PV(s) to:\n%2")
-      .arg(document.entries.size()).arg(filePath);
+      .arg(savedCount).arg(filePath);
   if (!warnings.isEmpty()) {
     message += QStringLiteral("\n\nCapture warnings:\n%1")
         .arg(warnings.join(QLatin1Char('\n')));
   }
   QMessageBox::information(this, QStringLiteral("Save PV Snapshot"), message);
+}
+
+bool DisplayWindow::savePvSnapshotToPath(const QString &filePath,
+    QStringList *warnings, QString *error, int *savedCount)
+{
+  if (savedCount) {
+    *savedCount = 0;
+  }
+  PvSnapshotDocument document;
+  document.createdAt = QDateTime::currentDateTimeUtc();
+  document.displayPath = filePath_;
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  captureSnapshotEntries(snapshotChannelNames(), &document.entries,
+      warnings);
+  QApplication::restoreOverrideCursor();
+  if (document.entries.isEmpty()) {
+    /* The caller words this case itself. */
+    return false;
+  }
+  if (!PvSnapshot::save(filePath, document, error)) {
+    return false;
+  }
+  if (savedCount) {
+    *savedCount = document.entries.size();
+  }
+  return true;
 }
 
 void DisplayWindow::compareAndRestorePvSnapshot()
@@ -12948,11 +13007,29 @@ void DisplayWindow::compareAndRestorePvSnapshot()
 
   QVector<PvSnapshotComparison> comparisons;
   comparisons.reserve(loaded.document.entries.size());
+  QStringList savedNames;
+  savedNames.reserve(loaded.document.entries.size());
+  for (const PvSnapshotEntry &saved : loaded.document.entries) {
+    savedNames.append(saved.pvName);
+  }
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  {
+  /* One wait for all the PVs, not one for each. The channels are released
+   * before the dialog below lets the displays change. */
+  const PvSnapshotChannels channels(savedNames);
   for (const PvSnapshotEntry &saved : loaded.document.entries) {
     PvSnapshotComparison comparison;
     comparison.saved = saved;
     QString warning;
-    if (!captureSnapshotEntry(saved.pvName, comparison.current, &warning)) {
+    const bool captured = !channels.timeBudgetExceeded()
+        && captureSnapshotEntry(saved.pvName, comparison.current, &warning,
+               &channels);
+    if (!captured && warning.isEmpty()) {
+      warning = QStringLiteral(
+          "%1 was not read: the comparison took too long.")
+          .arg(saved.pvName);
+    }
+    if (!captured) {
       comparison.current.pvName = saved.pvName;
       comparison.current.provider = saved.provider;
       comparison.current.exactType = QStringLiteral("unavailable");
@@ -12965,6 +13042,8 @@ void DisplayWindow::compareAndRestorePvSnapshot()
     }
     comparisons.append(comparison);
   }
+  }
+  QApplication::restoreOverrideCursor();
 
   PvSnapshotRestoreDialog dialog(comparisons);
   if (dialog.exec() != QDialog::Accepted) {
@@ -12988,12 +13067,21 @@ void DisplayWindow::compareAndRestorePvSnapshot()
 
   int restored = 0;
   QStringList failures;
+  QStringList selectedNames;
+  selectedNames.reserve(selected.size());
+  for (int row : selected) {
+    selectedNames.append(comparisons.at(row).saved.pvName);
+  }
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  const PvSnapshotChannels restoreChannels(selectedNames);
   for (int row : selected) {
     const PvSnapshotEntry &saved = comparisons.at(row).saved;
     PvSnapshotEntry current;
     QString captureWarning;
-    const bool captured =
-        captureSnapshotEntry(saved.pvName, current, &captureWarning);
+    /* A PV that cannot be revalidated is not written. */
+    const bool captured = !restoreChannels.timeBudgetExceeded()
+        && captureSnapshotEntry(saved.pvName, current, &captureWarning,
+               &restoreChannels);
     const PvSnapshotRestoreCheck check = captured
         ? PvSnapshot::canRestore(saved, current,
               PvChannelManager::instance().isObserveOnly())
@@ -13023,6 +13111,7 @@ void DisplayWindow::compareAndRestorePvSnapshot()
           filePath);
     }
   }
+  QApplication::restoreOverrideCursor();
 
   QString message = QStringLiteral("Restored %1 of %2 selected PV value(s).")
       .arg(restored).arg(selected.size());
@@ -26468,7 +26557,7 @@ void DisplayWindow::runShellCommand(const QString &command)
   connect(process, &QProcess::errorOccurred, process,
       [process, trimmed](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
-          qWarning() << "Failed to start shell command:" << trimmed
+          qCWarning(qtedmOperatorLog) << "Failed to start shell command:" << trimmed
                      << "-" << process->errorString();
           process->deleteLater();
         }
@@ -31234,7 +31323,7 @@ void DisplayWindow::handleShellCommandActivation(
   QString expansionError;
   if (!substituteMacroReferences(commandTemplate, macroDefinitions_,
           &expandedCommand, &macroUses, &expansionError)) {
-    qWarning() << "Shell command macro expansion failed:" << expansionError;
+    qCWarning(qtedmOperatorLog) << "Shell command macro expansion failed:" << expansionError;
     return;
   }
   // Refuse the command when a macro value could change what the shell
@@ -35389,7 +35478,7 @@ CompositeElement *DisplayWindow::loadCompositeElement(
     /* Resolve the composite file path */
     const QString resolvedPath = resolveRelatedDisplayFile(fileName);
     if (resolvedPath.isEmpty()) {
-      qWarning() << "CompositeElement: Cannot resolve composite file:"
+      qCWarning(qtedmOperatorLog) << "CompositeElement: Cannot resolve composite file:"
                  << fileName;
     } else {
       const QString canonicalPath =
@@ -35398,7 +35487,7 @@ CompositeElement *DisplayWindow::loadCompositeElement(
           ? QFileInfo(resolvedPath).absoluteFilePath()
           : canonicalPath;
       if (loadAncestry_.contains(normalizedPath)) {
-        qWarning() << "CompositeElement: Recursive composite reference:"
+        qCWarning(qtedmOperatorLog) << "CompositeElement: Recursive composite reference:"
                    << normalizedPath;
         composite->expandToFitChildren();
         return composite;
@@ -35417,7 +35506,7 @@ CompositeElement *DisplayWindow::loadCompositeElement(
       /* Load the composite file */
       QFile file(resolvedPath);
       if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        qWarning() << "CompositeElement: Cannot open composite file:"
+        qCWarning(qtedmOperatorLog) << "CompositeElement: Cannot open composite file:"
                    << resolvedPath;
       } else if (file.size() > kMaximumAdlInputBytes) {
         qWarning() << "CompositeElement: ADL file exceeds maximum size of"
@@ -35459,7 +35548,7 @@ CompositeElement *DisplayWindow::loadCompositeElement(
             &errorMessage, mergedMacros);
         if (!document) {
           loadingLegacyAdl_ = previousLegacyMode;
-          qWarning() << "CompositeElement: Failed to parse composite file:"
+          qCWarning(qtedmOperatorLog) << "CompositeElement: Failed to parse composite file:"
                      << resolvedPath << "-" << errorMessage;
         } else {
           /* Save current load directory for nested composites */

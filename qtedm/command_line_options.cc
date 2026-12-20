@@ -117,6 +117,13 @@ CommandLineOptions parseCommandLine(const QStringList &args)
       } else {
         options.invalidOption = arg;
       }
+    } else if (arg == QLatin1String("-testSavePvSnapshot") ||
+               arg == QLatin1String("--test-save-pv-snapshot")) {
+      if ((i + 1) < args.size()) {
+        options.testSavePvSnapshotPath = args.at(++i);
+      } else {
+        options.invalidOption = arg;
+      }
     } else if (arg == QLatin1String("-testReadyFile") ||
                arg == QLatin1String("--test-ready-file")) {
       if ((i + 1) < args.size()) {

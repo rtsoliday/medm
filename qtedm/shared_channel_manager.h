@@ -70,6 +70,15 @@ public:
   bool putValue(const QString &pvName, dbr_enum_t value);
   bool putCharArrayValue(const QString &pvName, const QByteArray &value);
   bool putArrayValue(const QString &pvName, const QVector<double> &values);
+  /* Why the last put on this thread's manager returned false. */
+  QString lastPutError() const;
+
+  /* The Channel Access channel of a connected shared channel for pvName,
+   * or nullptr. monitored is set when a shared channel exists for the
+   * name, connected or not. The channel belongs to this manager: use it
+   * at once, on the GUI thread, and do not keep it. */
+  chid connectedChannelId(const QString &pvName,
+      bool *monitored = nullptr) const;
 
   /* Get current statistics */
   int uniqueChannelCount() const;
@@ -244,6 +253,10 @@ private:
   quint64 reportedDroppedCallbackEvents_ = 0;
   qint64 lastCallbackWarningMs_ = -5000;
   QHash<SharedChannelKey, SharedChannel *> channels_;
+
+  bool putSucceeded(int status);
+  bool putFailed(const QString &reason);
+  QString lastPutError_;
   QHash<quint64, SharedChannel *> instanceIdToChannel_;
   bool flushScheduled_ = false;
   QVector<evid> deferredClearSubscriptions_;

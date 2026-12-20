@@ -220,6 +220,7 @@
 #include "pv_info_dialog.h"
 #include "pv_limits_dialog.h"
 #include "pv_snapshot.h"
+#include "pv_snapshot_channels.h"
 #include "pva_info_snapshot.h"
 #include "runtime_utils.h"
 #include "strip_chart_data_dialog.h"
@@ -611,6 +612,11 @@ public:
   void refreshDisplayView();
 
   void savePvSnapshot();
+  /* Captures the display's PVs and writes them to filePath. Returns false
+   * with error set if nothing could be captured or the file could not be
+   * written. */
+  bool savePvSnapshotToPath(const QString &filePath, QStringList *warnings,
+      QString *error, int *savedCount = nullptr);
 
   void compareAndRestorePvSnapshot();
 
@@ -1749,12 +1755,25 @@ private:
 
   bool fetchCaPvInfoArray(chid channelId, PvInfoChannelDetails &details) const;
 
-  bool populatePvInfoDetails(const QString &channelName, chid existingChid, PvInfoChannelDetails &details) const;
+  /* With waitForConnection false, a PV that existingChid does not already
+   * reach is reported as not connected at once. fetchRelatedFields adds
+   * the record's DESC and RTYP, which each need a channel of their own. */
+  bool populatePvInfoDetails(const QString &channelName, chid existingChid,
+      PvInfoChannelDetails &details, bool waitForConnection = true,
+      bool fetchRelatedFields = true) const;
 
   QStringList snapshotChannelNames() const;
 
+  /* channels, when given, says which PVs are already known to be
+   * connected or unreachable, so that none of them is waited for. */
   bool captureSnapshotEntry(const QString &channelName,
-      PvSnapshotEntry &entry, QString *warning = nullptr) const;
+      PvSnapshotEntry &entry, QString *warning = nullptr,
+      const PvSnapshotChannels *channels = nullptr) const;
+
+  /* Captures every PV in names for a snapshot without waiting for each
+   * unreachable one in turn. */
+  void captureSnapshotEntries(const QStringList &names,
+      QVector<PvSnapshotEntry> *entries, QStringList *warnings) const;
 
   bool restoreSnapshotEntry(const PvSnapshotEntry &entry,
       QString *error = nullptr) const;

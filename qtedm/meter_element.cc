@@ -429,6 +429,17 @@ void MeterElement::setRuntimeValue(double value)
   }
 }
 
+void MeterElement::clearRuntimeValue()
+{
+  if (!hasRuntimeValue_) {
+    return;
+  }
+  hasRuntimeValue_ = false;
+  if (executeMode_ && runtimeConnected_) {
+    UpdateCoordinator::instance().requestUpdate(this, dynamicRegion());
+  }
+}
+
 void MeterElement::setRuntimeLimits(double low, double high)
 {
   if (!std::isfinite(low) || !std::isfinite(high)) {
@@ -498,7 +509,10 @@ void MeterElement::paintEvent(QPaintEvent *event)
   painter.setRenderHint(QPainter::Antialiasing, true);
   painter.drawPixmap(0, 0, staticCache_);
   painter.setFont(cachedLabelFont_);
-  if (cachedDialRect_.isValid() && !cachedDialRect_.isEmpty()) {
+  /* A connected channel without a usable value has no needle; the sample
+   * position used in edit mode would read as the channel's. */
+  if (cachedDialRect_.isValid() && !cachedDialRect_.isEmpty()
+      && (!executeMode_ || !runtimeConnected_ || hasRuntimeValue_)) {
     paintNeedle(painter, cachedDialRect_);
   }
   paintLabels(painter, cachedDialRect_, cachedLimitsRect_,

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <vector>
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -60,6 +61,7 @@
 #include "led_monitor_element.h"
 #include "legacy_fonts.h"
 #include "main_window_controller.h"
+#include "message_log.h"
 #include "message_button_element.h"
 #include "message_button_runtime.h"
 #include "medm_colors.h"
@@ -205,6 +207,12 @@ private slots:
   void pvaSnapshotsCopySharedArrays();
   void disconnectedPvaChannelDoesNotDeliverPendingSample();
   void captureSkipsConnectedPvWithoutSample();
+  void snapshotOfUnreachablePvsWaitsOnceNotOncePerPv();
+  void snapshotDoesNotWaitForPvsTheDisplaysCannotReach();
+  void snapshotChannelsLeaveOtherProvidersAlone();
+  void failedWriteIsReportedAsImportantWithItsReason();
+  void blockedObserveOnlyWriteIsListedWithoutRaising();
+  void successfulWriteReportsNothing();
   void shellCommandsDoNotBlockTheGuiThread();
   void observeOnlyBlocksShellCommands();
   void shellCommandMacroChecksUseSubstitutionSites();
@@ -3738,6 +3746,180 @@ void TestObserveOnlyControls::disconnectedPvaChannelDoesNotDeliverPendingSample(
   channel.connected = true;
   manager.notifySubscribers(&channel, ChannelDeliveryMode::kPassive);
   QCOMPARE(deliveries, 1);
+}
+
+/* Saving a snapshot used to wait a second for each PV that did not
+ * answer, on the thread that draws the displays: twelve seconds here, and
+ * minutes for a real display whose IOC is down. All the PVs now share one
+ * wait. */
+void TestObserveOnlyControls::snapshotOfUnreachablePvsWaitsOnceNotOncePerPv()
+{
+  DisplayWindow window(QApplication::palette(), QApplication::palette(),
+      QApplication::font(), QApplication::font(),
+      std::make_shared<DisplayState>());
+  QStringList names;
+  for (int index = 0; index < 12; ++index) {
+    names.append(QStringLiteral("__qtedm_test:no_such_pv:%1").arg(index));
+  }
+
+  QVector<PvSnapshotEntry> entries;
+  QStringList warnings;
+  QElapsedTimer timer;
+  timer.start();
+  window.captureSnapshotEntries(names, &entries, &warnings);
+  const qint64 elapsedMs = timer.elapsed();
+
+  /* One shared wait of two seconds, where there were twelve of one. */
+  QVERIFY2(elapsedMs < 5000,
+      qPrintable(QStringLiteral("The snapshot took %1 ms").arg(elapsedMs)));
+
+  /* Each unreachable PV is still recorded, as disconnected and without a
+   * value, and named in a warning. */
+  QCOMPARE(entries.size(), names.size());
+  for (const PvSnapshotEntry &entry : entries) {
+    QVERIFY(!entry.connected);
+    QVERIFY(entry.value.isNull());
+  }
+  QCOMPARE(warnings.size(), names.size());
+}
+
+/* A PV that a display already monitors and cannot reach is known to be
+ * unreachable, so the snapshot spends no time on it at all. */
+void TestObserveOnlyControls::snapshotDoesNotWaitForPvsTheDisplaysCannotReach()
+{
+  QStringList names;
+  std::vector<SubscriptionHandle> subscriptions;
+  for (int index = 0; index < 12; ++index) {
+    const QString name =
+        QStringLiteral("__qtedm_test:monitored_no_such_pv:%1").arg(index);
+    names.append(name);
+    subscriptions.push_back(PvChannelManager::instance().subscribe(name,
+        DBR_TIME_DOUBLE, 1, [](const SharedChannelData &) {}));
+  }
+  QCoreApplication::processEvents();
+
+  QElapsedTimer timer;
+  timer.start();
+  {
+    const PvSnapshotChannels channels(names);
+    QCOMPARE(channels.createdChannelCount(), 0);
+    for (const QString &name : names) {
+      QVERIFY(channels.state(name)
+          == PvSnapshotChannels::State::kUnreachable);
+    }
+  }
+  QVERIFY2(timer.elapsed() < 500,
+      qPrintable(QStringLiteral("Took %1 ms").arg(timer.elapsed())));
+
+  DisplayWindow window(QApplication::palette(), QApplication::palette(),
+      QApplication::font(), QApplication::font(),
+      std::make_shared<DisplayState>());
+  QVector<PvSnapshotEntry> entries;
+  QStringList warnings;
+  timer.restart();
+  window.captureSnapshotEntries(names, &entries, &warnings);
+  QVERIFY2(timer.elapsed() < 500,
+      qPrintable(QStringLiteral("Took %1 ms").arg(timer.elapsed())));
+  QCOMPARE(entries.size(), names.size());
+  subscriptions.clear();
+}
+
+void TestObserveOnlyControls::snapshotChannelsLeaveOtherProvidersAlone()
+{
+  auto &soft = SoftPvRegistry::instance();
+  const QString softName = QStringLiteral("__test:snapshot_soft");
+  soft.registerName(softName, true);
+  registeredNames_.append(softName);
+  soft.setConnected(softName, true);
+  soft.publishValue(softName, 4.25);
+
+  const QStringList names{softName, QStringLiteral("pva://some:pva:name"),
+      QStringLiteral("   ")};
+  QElapsedTimer timer;
+  timer.start();
+  const PvSnapshotChannels channels(names);
+  QVERIFY(timer.elapsed() < 500);
+  QCOMPARE(channels.createdChannelCount(), 0);
+  QVERIFY(channels.state(softName)
+      == PvSnapshotChannels::State::kNotManaged);
+  QVERIFY(channels.state(QStringLiteral("pva://some:pva:name"))
+      == PvSnapshotChannels::State::kNotManaged);
+  QVERIFY(channels.state(QStringLiteral("never:listed"))
+      == PvSnapshotChannels::State::kNotManaged);
+
+  /* The soft PV is still captured, through the path it always took. */
+  DisplayWindow window(QApplication::palette(), QApplication::palette(),
+      QApplication::font(), QApplication::font(),
+      std::make_shared<DisplayState>());
+  PvSnapshotEntry entry;
+  QVERIFY(window.captureSnapshotEntry(softName, entry, nullptr, &channels));
+  QCOMPARE(entry.value.toDouble(), 4.25);
+}
+
+/* A write that is asked for and not made used to end in a line on stderr,
+ * which no operator sees. It is now an important message, with the PV,
+ * the value and the reason, as MEDM's "ca_put failed" is. */
+void TestObserveOnlyControls::failedWriteIsReportedAsImportantWithItsReason()
+{
+  MessageLog::installQtMessageHandler();
+  const quint64 before = MessageLog::lastSequence();
+  const QString name = QStringLiteral("__qtedm_test:no_such_pv:write");
+
+  QVERIFY(!PvChannelManager::instance().putValue(name, 3.5, false));
+
+  const QVector<MessageLog::Entry> entries = MessageLog::entriesAfter(before);
+  QCOMPARE(entries.size(), 1);
+  QVERIFY(entries.at(0).priority == MessageLog::Priority::kImportant);
+  QCOMPARE(entries.at(0).text, QStringLiteral(
+      "Write of 3.5 to __qtedm_test:no_such_pv:write failed: "
+      "the channel is not connected"));
+
+  /* The other kinds of value report the same way. */
+  const quint64 beforeString = MessageLog::lastSequence();
+  QVERIFY(!PvChannelManager::instance().putValue(name,
+      QStringLiteral("OPEN"), false));
+  const QVector<MessageLog::Entry> stringEntries =
+      MessageLog::entriesAfter(beforeString);
+  QCOMPARE(stringEntries.size(), 1);
+  QVERIFY(stringEntries.at(0).priority == MessageLog::Priority::kImportant);
+  QVERIFY2(stringEntries.at(0).text.contains(QStringLiteral(
+      "Write of OPEN to __qtedm_test:no_such_pv:write failed")),
+      qPrintable(stringEntries.at(0).text));
+}
+
+/* Observe-only mode refuses writes on purpose: listed, but not a reason to
+ * bring the Message Window forward. */
+void TestObserveOnlyControls::blockedObserveOnlyWriteIsListedWithoutRaising()
+{
+  MessageLog::installQtMessageHandler();
+  PvChannelManager::instance().setObserveOnly(true);
+  const quint64 before = MessageLog::lastSequence();
+
+  QVERIFY(!PvChannelManager::instance().putValue(
+      QStringLiteral("__qtedm_test:observe_only:write"), 7.0, false));
+
+  const QVector<MessageLog::Entry> entries = MessageLog::entriesAfter(before);
+  QCOMPARE(entries.size(), 1);
+  QVERIFY(entries.at(0).priority == MessageLog::Priority::kNormal);
+  QCOMPARE(entries.at(0).text, QStringLiteral(
+      "Write of 7 to __qtedm_test:observe_only:write blocked: "
+      "QtEDM is observe-only"));
+}
+
+void TestObserveOnlyControls::successfulWriteReportsNothing()
+{
+  MessageLog::installQtMessageHandler();
+  auto &soft = SoftPvRegistry::instance();
+  const QString name = QStringLiteral("__test:write_ok");
+  soft.registerName(name, true);
+  registeredNames_.append(name);
+  soft.setConnected(name, true);
+  soft.publishValue(name, 1.0);
+  const quint64 before = MessageLog::lastSequence();
+
+  QVERIFY(PvChannelManager::instance().putValue(name, 2.0, false));
+
+  QCOMPARE(MessageLog::entriesAfter(before).size(), 0);
 }
 
 void TestObserveOnlyControls::captureSkipsConnectedPvWithoutSample()

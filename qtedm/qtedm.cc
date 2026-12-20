@@ -94,6 +94,8 @@ typedef int Status;
 #include "legacy_fonts.h"
 #include "main_window_controller.h"
 #include "memory_tracker.h"
+#include "message_log.h"
+#include "message_window.h"
 #include "object_palette_dialog.h"
 #include "plugin_manager.h"
 #include "pv_channel_manager.h"
@@ -128,6 +130,7 @@ void printUsage(const QString &program)
       "  [-testDumpState output-file]\n"
       "  [-testActions input-file]\n"
       "  [-testCaptureScreenshot output-file]\n"
+      "  [-testSavePvSnapshot output-file]\n"
       "  [-testReadyFile output-file]\n"
       "  [-testExitAfterMs milliseconds]\n"
       "  [-noMsg]\n"
@@ -249,7 +252,8 @@ bool writeReadyFile(const QString &path, QString *errorMessage)
 }
 
 bool writeTestStateFile(const QString &path,
-    const std::shared_ptr<DisplayState> &state, QString *errorMessage)
+    const std::shared_ptr<DisplayState> &state,
+    const MessageWindow *messageWindow, QString *errorMessage)
 {
   QJsonObject root;
   QJsonArray displays;
@@ -262,6 +266,16 @@ bool writeTestStateFile(const QString &path,
   }
   root[QStringLiteral("display_count")] = displays.size();
   root[QStringLiteral("displays")] = displays;
+  QJsonObject messages;
+  messages[QStringLiteral("exists")] = messageWindow != nullptr;
+  messages[QStringLiteral("visible")] =
+      messageWindow && messageWindow->isVisible();
+  messages[QStringLiteral("raise_on_important")] =
+      messageWindow ? messageWindow->raiseOnImportant()
+                    : (state && state->raiseMessageWindow);
+  messages[QStringLiteral("text")] =
+      messageWindow ? messageWindow->text() : QString();
+  root[QStringLiteral("message_window")] = messages;
   return writeTextFile(path, QJsonDocument(root).toJson(QJsonDocument::Indented),
       errorMessage);
 }
@@ -755,6 +769,8 @@ int main(int argc, char *argv[])
   if (!qEnvironmentVariableIsSet("QT_FORCE_STDERR_LOGGING")) {
     qputenv("QT_FORCE_STDERR_LOGGING", "1");
   }
+  /* Keep a copy of every warning for the Message Window, from the start. */
+  MessageLog::installQtMessageHandler();
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
   // High-DPI is on by default in Qt6
@@ -849,6 +865,14 @@ int main(int argc, char *argv[])
       && options.testExitAfterMs < 0) {
     fprintf(stderr,
         "\n-testCaptureScreenshot requires -testExitAfterMs\n");
+    fflush(stderr);
+    return 1;
+  }
+
+  if (!options.testSavePvSnapshotPath.isEmpty()
+      && options.testExitAfterMs < 0) {
+    fprintf(stderr,
+        "\n-testSavePvSnapshot requires -testExitAfterMs\n");
     fflush(stderr);
     return 1;
   }
@@ -1178,7 +1202,6 @@ int main(int argc, char *argv[])
   auto *viewMenu = menuBar->addMenu("&View");
   viewMenu->setFont(fixed13Font);
   auto *messageWindowAct = viewMenu->addAction("&Message Window");
-  messageWindowAct->setEnabled(false);
   auto *statisticsWindowAct = viewMenu->addAction("&Statistics Window");
   auto *viewDisplayListAct = viewMenu->addAction("&Display List");
   auto *findPvAct = viewMenu->addAction("&Find PV...");
@@ -1368,6 +1391,38 @@ int main(int argc, char *argv[])
   QPointer<ObjectPaletteDialog> objectPaletteDialog;
   QPointer<StatisticsWindow> statisticsWindow;
   QPointer<AuditLogViewerDialog> auditLogViewer;
+
+  /* The Message Window is created when the first message arrives or when
+   * the user asks for it, whichever is first. It has no parent, so it is
+   * owned here. The guard stops the log calling back before the window
+   * and the other locals go away. */
+  std::unique_ptr<MessageWindow> messageWindow;
+  struct MessageListenerGuard
+  {
+    ~MessageListenerGuard() { MessageLog::clearListener(); }
+  } messageListenerGuard;
+  auto ensureMessageWindow = [&, palette, fixed13Font,
+      fixed10Font]() -> MessageWindow * {
+    if (!messageWindow) {
+      messageWindow = std::make_unique<MessageWindow>(palette, fixed13Font,
+          fixed10Font, &win);
+      messageWindow->setRaiseOnImportant(state->raiseMessageWindow);
+      messageWindow->setRaiseOnImportantChanged([state](bool enabled) {
+        state->raiseMessageWindow = enabled;
+      });
+      messageWindow->syncFromLog();
+    }
+    return messageWindow.get();
+  };
+  QObject::connect(messageWindowAct, &QAction::triggered, &win,
+      [&]() {
+        MessageWindow *window = ensureMessageWindow();
+        window->syncFromLog();
+        window->showAndRaise();
+      });
+  MessageLog::setListener([&]() {
+    ensureMessageWindow()->handleNewMessages();
+  });
 
   QObject::connect(viewDisplayListAct, &QAction::triggered, &win,
       [&, palette, fixed13Font]() {
@@ -2494,7 +2549,8 @@ int main(int argc, char *argv[])
     QTimer::singleShot(options.testExitAfterMs, &app,
         [state, dumpPath = options.testDumpStatePath,
             capturePath = options.testCaptureScreenshotPath,
-            captureTarget]() {
+            snapshotPath = options.testSavePvSnapshotPath,
+            captureTarget, &messageWindow]() {
           QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
           QCoreApplication::processEvents();
           if (!capturePath.isEmpty()) {
@@ -2513,9 +2569,25 @@ int main(int argc, char *argv[])
               return;
             }
           }
+          if (!snapshotPath.isEmpty()) {
+            /* The same capture as File > Save PV Snapshot, without its
+             * file dialog. */
+            QString errorMessage;
+            if (!captureTarget
+                || !captureTarget->savePvSnapshotToPath(snapshotPath,
+                       nullptr, &errorMessage)) {
+              fprintf(stderr, "\nFailed to save PV snapshot to %s: %s\n",
+                  snapshotPath.toLocal8Bit().constData(),
+                  errorMessage.toLocal8Bit().constData());
+              fflush(stderr);
+              QCoreApplication::exit(1);
+              return;
+            }
+          }
           if (!dumpPath.isEmpty()) {
             QString errorMessage;
-            if (!writeTestStateFile(dumpPath, state, &errorMessage)) {
+            if (!writeTestStateFile(dumpPath, state, messageWindow.get(),
+                    &errorMessage)) {
               fprintf(stderr, "\n%s\n",
                   errorMessage.toLocal8Bit().constData());
               fflush(stderr);
@@ -2549,6 +2621,7 @@ int main(int argc, char *argv[])
   QTEDM_TIMING_MARK("Starting event loop");
   const int exitCode = app.exec();
   QTEDM_TIMING_MARK("Event loop exited");
+  MessageLog::clearListener();
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
   if (remoteFilter) {
     if (QCoreApplication *core = QCoreApplication::instance()) {

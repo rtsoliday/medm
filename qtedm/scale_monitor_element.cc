@@ -371,6 +371,17 @@ void ScaleMonitorElement::setRuntimeValue(double value)
   }
 }
 
+void ScaleMonitorElement::clearRuntimeValue()
+{
+  if (!hasRuntimeValue_) {
+    return;
+  }
+  hasRuntimeValue_ = false;
+  if (executeMode_ && runtimeConnected_) {
+    update();
+  }
+}
+
 void ScaleMonitorElement::setRuntimeLimits(double low, double high)
 {
   if (!std::isfinite(low) || !std::isfinite(high)) {
@@ -616,8 +627,11 @@ void ScaleMonitorElement::paintXcIndicator(QPainter &painter,
       points[0].y());
   points[3] = QPoint(points[1].x(),
       points[0].y() + (points[0].y() - points[1].y()));
+  /* A connected channel without a usable value has no diamond; the sample
+   * position used in edit mode would read as the channel's. */
+  const bool showIndicator = !executeMode_ || hasRuntimeValue_;
   painter.save();
-  painter.setClipRect(bar);
+  painter.setClipRect(showIndicator ? bar : QRect());
   painter.setPen(Qt::NoPen);
   painter.setBrush(effectiveForeground());
   /* XFillPolygon samples pixels at integer coordinates, Qt at pixel

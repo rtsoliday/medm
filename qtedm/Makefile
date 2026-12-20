@@ -86,6 +86,10 @@ qtedm_SRC = qtedm.cc \
             thermometer_element.cc \
             thermometer_runtime.cc \
             channel_access_context.cc \
+            ca_exception_handler.cc \
+            pv_snapshot_channels.cc \
+            message_log.cc \
+            message_window.cc \
             shared_channel_manager.cc \
             subscription_handle.cc \
             soft_pv_registry.cc \
@@ -335,6 +339,9 @@ QTEDM_UNIT_TEST_NAMES = test_command_line \
                         test_diagnostics_tracking \
                         test_memory_growth \
                         test_soft_pv_registry \
+                        test_ca_exception_handler \
+                        test_message_window \
+                        test_monitor_values \
                         test_update_coordinator \
                         test_pv_table_model \
                         test_observe_only_controls \
@@ -402,6 +409,17 @@ test_memory_growth_OBJS = \
 test_soft_pv_registry_OBJS = $(OBJ_DIR)/test_soft_pv_registry.$(OBJEXT) \
                              $(OBJ_DIR)/soft_pv_registry.$(OBJEXT) \
                              $(OBJ_DIR)/subscription_handle.$(OBJEXT)
+test_ca_exception_handler_OBJS = \
+  $(OBJ_DIR)/test_ca_exception_handler.$(OBJEXT) \
+  $(OBJ_DIR)/ca_exception_handler.$(OBJEXT) \
+  $(OBJ_DIR)/message_log.$(OBJEXT)
+test_monitor_values_OBJS = \
+  $(OBJ_DIR)/test_monitor_values.$(OBJEXT) \
+  $(filter-out $(OBJ_DIR)/qtedm.$(OBJEXT),$(qtedm_OBJS))
+test_message_window_OBJS = \
+  $(OBJ_DIR)/test_message_window.$(OBJEXT) \
+  $(OBJ_DIR)/message_window.$(OBJEXT) \
+  $(OBJ_DIR)/message_log.$(OBJEXT)
 test_update_coordinator_OBJS = $(OBJ_DIR)/test_update_coordinator.$(OBJEXT) \
                                $(OBJ_DIR)/update_coordinator.$(OBJEXT) \
                                $(OBJ_DIR)/statistics_tracker.$(OBJEXT)

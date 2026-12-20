@@ -62,6 +62,7 @@ struct CommandLineOptions {
   QString testDumpStatePath;
   QString testActionsPath;
   QString testCaptureScreenshotPath;
+  QString testSavePvSnapshotPath;
   QString testReadyFilePath;
   QString testActiveTabId;
 };

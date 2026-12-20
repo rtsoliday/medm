@@ -2,12 +2,35 @@
 
 #include <algorithm>
 
+#include <QDebug>
+
 #include "audit_logger.h"
 #include "channel_access_context.h"
 #include "pva_channel_manager.h"
 #include "plugin_manager.h"
 #include "shared_channel_manager.h"
+#include "qtedm_logging.h"
 #include "soft_pv_registry.h"
+
+namespace {
+
+/* A write that was asked for and not made is reported where an operator
+ * will see it: MEDM posts "ca_put failed" to its Message Window, and so
+ * does this. Returns ok, for use in a return statement. */
+bool reportIfFailed(bool ok, const QString &pvName,
+    const QString &valueDescription, const QString &reason)
+{
+  if (!ok) {
+    qCWarning(qtedmOperatorLog).noquote()
+        << QStringLiteral("Write of %1 to %2 failed: %3")
+               .arg(valueDescription, pvName,
+                   reason.isEmpty() ? QStringLiteral("no reason was given")
+                                    : reason);
+  }
+  return ok;
+}
+
+}  // namespace
 
 PvChannelManager &PvChannelManager::instance()
 {
@@ -74,7 +97,8 @@ bool PvChannelManager::usesChannelAccess(const QString &pvName) const
 bool PvChannelManager::putValue(const QString &pvName, double value,
     bool logProviderPut)
 {
-  if (rejectWrite(pvName, QString::number(value, 'g', 15))) {
+  const QString description = QString::number(value, 'g', 15);
+  if (rejectWrite(pvName, description)) {
     return false;
   }
   if (QtedmPluginManager::instance().supportsDataProvider(pvName)) {
@@ -85,23 +109,32 @@ bool PvChannelManager::putValue(const QString &pvName, double value,
       AuditLogger::instance().logPut(pvName, value,
           QStringLiteral("PluginDataProvider"));
     }
-    return success;
+    return reportIfFailed(success, pvName, description, error);
   }
   ParsedPvName parsed = parsePvName(pvName);
   if (parsed.protocol == PvProtocol::kCa
       && SoftPvRegistry::instance().isRegistered(parsed.pvName)) {
-    return SoftPvRegistry::instance().putValue(parsed.pvName, value);
+    return reportIfFailed(
+        SoftPvRegistry::instance().putValue(parsed.pvName, value),
+        pvName, description, QStringLiteral("the soft PV did not accept it"));
   }
   if (parsed.protocol == PvProtocol::kPva) {
-    return PvaChannelManager::instance().putValue(pvName, value);
+    return reportIfFailed(
+        PvaChannelManager::instance().putValue(pvName, value),
+        pvName, description,
+        QStringLiteral("the PVA channel is not connected or refused it"));
   }
-  return SharedChannelManager::instance().putValue(pvName, value);
+  const bool ok =
+      SharedChannelManager::instance().putValue(pvName, value);
+  return reportIfFailed(ok, pvName, description,
+      ok ? QString() : SharedChannelManager::instance().lastPutError());
 }
 
 bool PvChannelManager::putValue(const QString &pvName, const QString &value,
     bool logProviderPut)
 {
-  if (rejectWrite(pvName, value)) {
+  const QString description = value;
+  if (rejectWrite(pvName, description)) {
     return false;
   }
   if (QtedmPluginManager::instance().supportsDataProvider(pvName)) {
@@ -112,23 +145,32 @@ bool PvChannelManager::putValue(const QString &pvName, const QString &value,
       AuditLogger::instance().logPut(pvName, value,
           QStringLiteral("PluginDataProvider"));
     }
-    return success;
+    return reportIfFailed(success, pvName, description, error);
   }
   ParsedPvName parsed = parsePvName(pvName);
   if (parsed.protocol == PvProtocol::kCa
       && SoftPvRegistry::instance().isRegistered(parsed.pvName)) {
-    return SoftPvRegistry::instance().putValue(parsed.pvName, value);
+    return reportIfFailed(
+        SoftPvRegistry::instance().putValue(parsed.pvName, value),
+        pvName, description, QStringLiteral("the soft PV did not accept it"));
   }
   if (parsed.protocol == PvProtocol::kPva) {
-    return PvaChannelManager::instance().putValue(pvName, value);
+    return reportIfFailed(
+        PvaChannelManager::instance().putValue(pvName, value),
+        pvName, description,
+        QStringLiteral("the PVA channel is not connected or refused it"));
   }
-  return SharedChannelManager::instance().putValue(pvName, value);
+  const bool ok =
+      SharedChannelManager::instance().putValue(pvName, value);
+  return reportIfFailed(ok, pvName, description,
+      ok ? QString() : SharedChannelManager::instance().lastPutError());
 }
 
 bool PvChannelManager::putValue(const QString &pvName, dbr_enum_t value,
     bool logProviderPut)
 {
-  if (rejectWrite(pvName, QString::number(value))) {
+  const QString description = QString::number(value);
+  if (rejectWrite(pvName, description)) {
     return false;
   }
   if (QtedmPluginManager::instance().supportsDataProvider(pvName)) {
@@ -139,24 +181,32 @@ bool PvChannelManager::putValue(const QString &pvName, dbr_enum_t value,
       AuditLogger::instance().logPut(pvName, static_cast<int>(value),
           QStringLiteral("PluginDataProvider"));
     }
-    return success;
+    return reportIfFailed(success, pvName, description, error);
   }
   ParsedPvName parsed = parsePvName(pvName);
   if (parsed.protocol == PvProtocol::kCa
       && SoftPvRegistry::instance().isRegistered(parsed.pvName)) {
-    return SoftPvRegistry::instance().putValue(parsed.pvName, value);
+    return reportIfFailed(
+        SoftPvRegistry::instance().putValue(parsed.pvName, value),
+        pvName, description, QStringLiteral("the soft PV did not accept it"));
   }
   if (parsed.protocol == PvProtocol::kPva) {
-    return PvaChannelManager::instance().putValue(pvName, value);
+    return reportIfFailed(
+        PvaChannelManager::instance().putValue(pvName, value),
+        pvName, description,
+        QStringLiteral("the PVA channel is not connected or refused it"));
   }
-  return SharedChannelManager::instance().putValue(pvName, value);
+  const bool ok =
+      SharedChannelManager::instance().putValue(pvName, value);
+  return reportIfFailed(ok, pvName, description,
+      ok ? QString() : SharedChannelManager::instance().lastPutError());
 }
 
 bool PvChannelManager::putCharArrayValue(const QString &pvName,
     const QByteArray &value, bool logProviderPut)
 {
-  if (rejectWrite(pvName, QStringLiteral("<char-array:%1 bytes>")
-          .arg(value.size()))) {
+  const QString description = QStringLiteral("<char-array:%1 bytes>").arg(value.size());
+  if (rejectWrite(pvName, description)) {
     return false;
   }
   if (QtedmPluginManager::instance().supportsDataProvider(pvName)) {
@@ -168,25 +218,32 @@ bool PvChannelManager::putCharArrayValue(const QString &pvName,
           QStringLiteral("<char-array:%1 bytes>").arg(value.size()),
           QStringLiteral("PluginDataProvider"));
     }
-    return success;
+    return reportIfFailed(success, pvName, description, error);
   }
   ParsedPvName parsed = parsePvName(pvName);
   if (parsed.protocol == PvProtocol::kCa
       && SoftPvRegistry::instance().isRegistered(parsed.pvName)) {
-    return SoftPvRegistry::instance().putCharArrayValue(parsed.pvName, value);
+    return reportIfFailed(
+        SoftPvRegistry::instance().putCharArrayValue(parsed.pvName, value),
+        pvName, description, QStringLiteral("the soft PV did not accept it"));
   }
   if (parsed.protocol == PvProtocol::kPva) {
-    return PvaChannelManager::instance().putValue(pvName,
-        QString::fromLatin1(value));
+    return reportIfFailed(
+        PvaChannelManager::instance().putValue(pvName, QString::fromLatin1(value)),
+        pvName, description,
+        QStringLiteral("the PVA channel is not connected or refused it"));
   }
-  return SharedChannelManager::instance().putCharArrayValue(pvName, value);
+  const bool ok =
+      SharedChannelManager::instance().putCharArrayValue(pvName, value);
+  return reportIfFailed(ok, pvName, description,
+      ok ? QString() : SharedChannelManager::instance().lastPutError());
 }
 
 bool PvChannelManager::putArrayValue(const QString &pvName,
     const QVector<double> &values, bool logProviderPut)
 {
-  if (rejectWrite(pvName, QStringLiteral("<numeric-array:%1 elements>")
-          .arg(values.size()))) {
+  const QString description = QStringLiteral("<numeric-array:%1 elements>").arg(values.size());
+  if (rejectWrite(pvName, description)) {
     return false;
   }
   if (QtedmPluginManager::instance().supportsDataProvider(pvName)) {
@@ -203,17 +260,25 @@ bool PvChannelManager::putArrayValue(const QString &pvName,
           QStringLiteral("<numeric-array:%1 elements>").arg(values.size()),
           QStringLiteral("PluginDataProvider"));
     }
-    return success;
+    return reportIfFailed(success, pvName, description, error);
   }
   ParsedPvName parsed = parsePvName(pvName);
   if (parsed.protocol == PvProtocol::kCa
       && SoftPvRegistry::instance().isRegistered(parsed.pvName)) {
-    return SoftPvRegistry::instance().putArrayValue(parsed.pvName, values);
+    return reportIfFailed(
+        SoftPvRegistry::instance().putArrayValue(parsed.pvName, values),
+        pvName, description, QStringLiteral("the soft PV did not accept it"));
   }
   if (parsed.protocol == PvProtocol::kPva) {
-    return PvaChannelManager::instance().putArrayValue(pvName, values);
+    return reportIfFailed(
+        PvaChannelManager::instance().putArrayValue(pvName, values),
+        pvName, description,
+        QStringLiteral("the PVA channel is not connected or refused it"));
   }
-  return SharedChannelManager::instance().putArrayValue(pvName, values);
+  const bool ok =
+      SharedChannelManager::instance().putArrayValue(pvName, values);
+  return reportIfFailed(ok, pvName, description,
+      ok ? QString() : SharedChannelManager::instance().lastPutError());
 }
 
 int PvChannelManager::uniqueChannelCount() const
@@ -275,5 +340,10 @@ bool PvChannelManager::rejectWrite(const QString &pvName,
   }
   AuditLogger::instance().logBlockedPut(pvName, valueDescription,
       QStringLiteral("ObserveOnly"));
+  /* Deliberate, so it is listed in the Message Window without raising
+   * it. */
+  qWarning().noquote()
+      << QStringLiteral("Write of %1 to %2 blocked: QtEDM is observe-only")
+             .arg(valueDescription, pvName);
   return true;
 }

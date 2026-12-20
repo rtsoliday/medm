@@ -11,6 +11,7 @@
 
 #include "ca_field_utils.h"
 #include "channel_access_context.h"
+#include "qtedm_logging.h"
 #include "startup_timing.h"
 #include "statistics_tracker.h"
 
@@ -361,7 +362,7 @@ SharedChannelManager::SharedChannel *SharedChannelManager::findOrCreateChannel(
       &channel->channelId);
 
   if (status != ECA_NORMAL) {
-    qWarning() << "SharedChannelManager: ca_create_channel failed for"
+    qCWarning(qtedmOperatorLog) << "SharedChannelManager: ca_create_channel failed for"
                << key.pvName << ":" << ca_message(status);
     removeCallbackChannel(channel->instanceId);
     delete channel;
@@ -476,7 +477,7 @@ void SharedChannelManager::subscribeToChannel(SharedChannel *channel)
       &channel->subscriptionId);
 
   if (status != ECA_NORMAL) {
-    qWarning() << "SharedChannelManager: ca_create_subscription failed for"
+    qCWarning(qtedmOperatorLog) << "SharedChannelManager: ca_create_subscription failed for"
                << channel->key.pvName << ":" << ca_message(status);
     return;
   }
@@ -531,7 +532,7 @@ void SharedChannelManager::requestControlInfo(SharedChannel *channel)
     scheduleDeferredFlush();
   } else {
     channel->controlSubscriptionId = nullptr;
-    qWarning() << "SharedChannelManager: metadata subscription failed for"
+    qCWarning(qtedmOperatorLog) << "SharedChannelManager: metadata subscription failed for"
                << channel->key.pvName << ":" << ca_message(status);
   }
 }
@@ -1647,14 +1648,15 @@ void SharedChannelManager::handleAccessRights(SharedChannel *channel,
 
 bool SharedChannelManager::putValue(const QString &pvName, double value)
 {
+  lastPutError_.clear();
   ChannelAccessContext::instance().ensureInitialized();
   if (!ChannelAccessContext::instance().isInitialized()) {
-    return false;
+    return putFailed(QStringLiteral("Channel Access is not available"));
   }
 
   QString trimmed = pvName.trimmed();
   if (trimmed.isEmpty()) {
-    return false;
+    return putFailed(QStringLiteral("the PV name is empty"));
   }
 
   /* Look for any existing channel with this PV name */
@@ -1672,17 +1674,17 @@ bool SharedChannelManager::putValue(const QString &pvName, double value)
     int status = ca_create_channel(
         pvBytes.constData(), nullptr, nullptr, CA_PRIORITY_DEFAULT, &putChannel);
     if (status != ECA_NORMAL) {
-      return false;
+      return putSucceeded(status);
     }
     ca_pend_io(1.0);
     if (ca_state(putChannel) != cs_conn) {
       ca_clear_channel(putChannel);
-      return false;
+      return putFailed(QStringLiteral("the channel is not connected"));
     }
     int putStatus = ca_put(DBR_DOUBLE, putChannel, &value);
     ca_flush_io();
     ca_clear_channel(putChannel);
-    return putStatus == ECA_NORMAL;
+    return putSucceeded(putStatus);
   }
 
   /* Monitors show the value only when the IOC reports it. The IOC can
@@ -1693,7 +1695,7 @@ bool SharedChannelManager::putValue(const QString &pvName, double value)
   if (status == ECA_NORMAL) {
     deliverNextValueAfterPut(trimmed);
   }
-  return status == ECA_NORMAL;
+  return putSucceeded(status);
 }
 
 /* The control making a write shows the requested value until the IOC
@@ -1712,14 +1714,15 @@ void SharedChannelManager::deliverNextValueAfterPut(const QString &pvName)
 
 bool SharedChannelManager::putValue(const QString &pvName, const QString &value)
 {
+  lastPutError_.clear();
   ChannelAccessContext::instance().ensureInitialized();
   if (!ChannelAccessContext::instance().isInitialized()) {
-    return false;
+    return putFailed(QStringLiteral("Channel Access is not available"));
   }
 
   QString trimmed = pvName.trimmed();
   if (trimmed.isEmpty()) {
-    return false;
+    return putFailed(QStringLiteral("the PV name is empty"));
   }
 
   /* Look for any existing channel with this PV name */
@@ -1742,17 +1745,17 @@ bool SharedChannelManager::putValue(const QString &pvName, const QString &value)
     int status = ca_create_channel(
         pvBytes.constData(), nullptr, nullptr, CA_PRIORITY_DEFAULT, &putChannel);
     if (status != ECA_NORMAL) {
-      return false;
+      return putSucceeded(status);
     }
     ca_pend_io(1.0);
     if (ca_state(putChannel) != cs_conn) {
       ca_clear_channel(putChannel);
-      return false;
+      return putFailed(QStringLiteral("the channel is not connected"));
     }
     int putStatus = ca_put(DBR_STRING, putChannel, strValue);
     ca_flush_io();
     ca_clear_channel(putChannel);
-    return putStatus == ECA_NORMAL;
+    return putSucceeded(putStatus);
   }
 
   int status = ca_put(DBR_STRING, putChannel, strValue);
@@ -1760,19 +1763,20 @@ bool SharedChannelManager::putValue(const QString &pvName, const QString &value)
   if (status == ECA_NORMAL) {
     deliverNextValueAfterPut(trimmed);
   }
-  return status == ECA_NORMAL;
+  return putSucceeded(status);
 }
 
 bool SharedChannelManager::putValue(const QString &pvName, dbr_enum_t value)
 {
+  lastPutError_.clear();
   ChannelAccessContext::instance().ensureInitialized();
   if (!ChannelAccessContext::instance().isInitialized()) {
-    return false;
+    return putFailed(QStringLiteral("Channel Access is not available"));
   }
 
   QString trimmed = pvName.trimmed();
   if (trimmed.isEmpty()) {
-    return false;
+    return putFailed(QStringLiteral("the PV name is empty"));
   }
 
   chid putChannel = nullptr;
@@ -1788,17 +1792,17 @@ bool SharedChannelManager::putValue(const QString &pvName, dbr_enum_t value)
     int status = ca_create_channel(
         pvBytes.constData(), nullptr, nullptr, CA_PRIORITY_DEFAULT, &putChannel);
     if (status != ECA_NORMAL) {
-      return false;
+      return putSucceeded(status);
     }
     ca_pend_io(1.0);
     if (ca_state(putChannel) != cs_conn) {
       ca_clear_channel(putChannel);
-      return false;
+      return putFailed(QStringLiteral("the channel is not connected"));
     }
     int putStatus = ca_put(DBR_ENUM, putChannel, &value);
     ca_flush_io();
     ca_clear_channel(putChannel);
-    return putStatus == ECA_NORMAL;
+    return putSucceeded(putStatus);
   }
 
   int status = ca_put(DBR_ENUM, putChannel, &value);
@@ -1806,20 +1810,21 @@ bool SharedChannelManager::putValue(const QString &pvName, dbr_enum_t value)
   if (status == ECA_NORMAL) {
     deliverNextValueAfterPut(trimmed);
   }
-  return status == ECA_NORMAL;
+  return putSucceeded(status);
 }
 
 bool SharedChannelManager::putCharArrayValue(const QString &pvName,
     const QByteArray &value)
 {
+  lastPutError_.clear();
   ChannelAccessContext::instance().ensureInitialized();
   if (!ChannelAccessContext::instance().isInitialized()) {
-    return false;
+    return putFailed(QStringLiteral("Channel Access is not available"));
   }
 
   QString trimmed = pvName.trimmed();
   if (trimmed.isEmpty()) {
-    return false;
+    return putFailed(QStringLiteral("the PV name is empty"));
   }
 
   chid putChannel = nullptr;
@@ -1832,7 +1837,7 @@ bool SharedChannelManager::putCharArrayValue(const QString &pvName,
 
   const unsigned long count = static_cast<unsigned long>(value.size());
   if (count == 0) {
-    return false;
+    return putFailed(QStringLiteral("there is nothing to write"));
   }
 
   if (!putChannel) {
@@ -1840,35 +1845,36 @@ bool SharedChannelManager::putCharArrayValue(const QString &pvName,
     int status = ca_create_channel(
         pvBytes.constData(), nullptr, nullptr, CA_PRIORITY_DEFAULT, &putChannel);
     if (status != ECA_NORMAL) {
-      return false;
+      return putSucceeded(status);
     }
     ca_pend_io(1.0);
     if (ca_state(putChannel) != cs_conn) {
       ca_clear_channel(putChannel);
-      return false;
+      return putFailed(QStringLiteral("the channel is not connected"));
     }
     int putStatus = ca_array_put(DBR_CHAR, count, putChannel, value.constData());
     ca_flush_io();
     ca_clear_channel(putChannel);
-    return putStatus == ECA_NORMAL;
+    return putSucceeded(putStatus);
   }
 
   int status = ca_array_put(DBR_CHAR, count, putChannel, value.constData());
   ca_flush_io();
-  return status == ECA_NORMAL;
+  return putSucceeded(status);
 }
 
 bool SharedChannelManager::putArrayValue(const QString &pvName,
     const QVector<double> &values)
 {
+  lastPutError_.clear();
   ChannelAccessContext::instance().ensureInitialized();
   if (!ChannelAccessContext::instance().isInitialized()) {
-    return false;
+    return putFailed(QStringLiteral("Channel Access is not available"));
   }
 
   QString trimmed = pvName.trimmed();
   if (trimmed.isEmpty() || values.isEmpty()) {
-    return false;
+    return putFailed(QStringLiteral("there is nothing to write"));
   }
 
   chid putChannel = nullptr;
@@ -1884,24 +1890,69 @@ bool SharedChannelManager::putArrayValue(const QString &pvName,
     int status = ca_create_channel(
         pvBytes.constData(), nullptr, nullptr, CA_PRIORITY_DEFAULT, &putChannel);
     if (status != ECA_NORMAL) {
-      return false;
+      return putSucceeded(status);
     }
     ca_pend_io(1.0);
     if (ca_state(putChannel) != cs_conn) {
       ca_clear_channel(putChannel);
-      return false;
+      return putFailed(QStringLiteral("the channel is not connected"));
     }
     int putStatus = ca_array_put(DBR_DOUBLE, values.size(), putChannel,
         values.constData());
     ca_flush_io();
     ca_clear_channel(putChannel);
-    return putStatus == ECA_NORMAL;
+    return putSucceeded(putStatus);
   }
 
   int status = ca_array_put(DBR_DOUBLE, values.size(), putChannel,
       values.constData());
   ca_flush_io();
-  return status == ECA_NORMAL;
+  return putSucceeded(status);
+}
+
+bool SharedChannelManager::putSucceeded(int status)
+{
+  if (status == ECA_NORMAL) {
+    return true;
+  }
+  const char *message = ca_message(status);
+  lastPutError_ = QString::fromLatin1(message ? message : "unknown error");
+  return false;
+}
+
+bool SharedChannelManager::putFailed(const QString &reason)
+{
+  lastPutError_ = reason;
+  return false;
+}
+
+QString SharedChannelManager::lastPutError() const
+{
+  return lastPutError_;
+}
+
+chid SharedChannelManager::connectedChannelId(const QString &pvName,
+    bool *monitored) const
+{
+  if (monitored) {
+    *monitored = false;
+  }
+  const QString trimmed = pvName.trimmed();
+  if (trimmed.isEmpty()) {
+    return nullptr;
+  }
+  for (const auto *channel : channels_) {
+    if (!channel || channel->key.pvName != trimmed) {
+      continue;
+    }
+    if (monitored) {
+      *monitored = true;
+    }
+    if (channel->connected && channel->channelId) {
+      return channel->channelId;
+    }
+  }
+  return nullptr;
 }
 
 int SharedChannelManager::uniqueChannelCount() const

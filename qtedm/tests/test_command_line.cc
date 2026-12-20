@@ -254,6 +254,8 @@ void TestCommandLine::parsesTestAutomationOptions()
       QStringLiteral("/tmp/actions.json"),
       QStringLiteral("-testCaptureScreenshot"),
       QStringLiteral("/tmp/screenshot.png"),
+      QStringLiteral("-testSavePvSnapshot"),
+      QStringLiteral("/tmp/snapshot.json"),
       QStringLiteral("-testReadyFile"),
       QStringLiteral("/tmp/ready.flag"),
       QStringLiteral("-testActiveTab"),
@@ -269,6 +271,8 @@ void TestCommandLine::parsesTestAutomationOptions()
   QCOMPARE(options.testActionsPath, QStringLiteral("/tmp/actions.json"));
   QCOMPARE(options.testCaptureScreenshotPath,
       QStringLiteral("/tmp/screenshot.png"));
+  QCOMPARE(options.testSavePvSnapshotPath,
+      QStringLiteral("/tmp/snapshot.json"));
   QCOMPARE(options.testReadyFilePath, QStringLiteral("/tmp/ready.flag"));
   QCOMPARE(options.testActiveTabId, QStringLiteral("diagnostics"));
   QCOMPARE(options.testExitAfterMs, 250);

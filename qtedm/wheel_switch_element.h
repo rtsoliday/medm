@@ -72,6 +72,9 @@ public:
   void setRuntimeLimits(double low, double high);
   void setRuntimePrecision(int precision);
   void setRuntimeValue(double value);
+  /* The channel has no usable reading (NaN or infinity). The element stops
+   * showing the last good one, which would look like live data. */
+  void clearRuntimeValue();
   void clearRuntimeState();
 
   void setActivationCallback(const std::function<void(double)> &callback);

@@ -479,6 +479,18 @@ void SliderElement::setRuntimeValue(double value)
   }
 }
 
+void SliderElement::clearRuntimeValue()
+{
+  /* A drag in progress shows the value being dragged to, which stays. */
+  if (!hasRuntimeValue_ || dragging_) {
+    return;
+  }
+  hasRuntimeValue_ = false;
+  if (executeMode_) {
+    update();
+  }
+}
+
 void SliderElement::clearRuntimeState()
 {
   const MedmWidgetUnmanagedUpdate unmanaged(*this,

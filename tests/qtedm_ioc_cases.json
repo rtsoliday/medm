@@ -2,6 +2,22 @@
   {
     "name": "text_monitor_live_string_update",
     "display": "tests/test_TextMonitor.adl",
+    "message_window": {
+      "visible": false,
+      "text_excludes": [
+        "Channel Access exception"
+      ]
+    },
+    "pv_snapshot": {
+      "min_entries": 5,
+      "entries": [
+        {
+          "pv": "tm:string:status",
+          "connected": true,
+          "string_value": "ACTIVE"
+        }
+      ]
+    },
     "selector": {
       "type": "text_monitor",
       "channel": "tm:string:status",
@@ -1468,8 +1484,82 @@
     }
   },
   {
+    "name": "slider_write_rejected_by_ioc_is_reported",
+    "display": "tests/test_Slider.adl",
+    "exit_after_ms": 4500,
+    "pre_writes": [
+      {
+        "pv": "slider:test:beta",
+        "value": -35
+      },
+      {
+        "pv": "slider:test:beta.DISP",
+        "value": 1
+      }
+    ],
+    "post_writes": [
+      {
+        "pv": "slider:test:beta.DISP",
+        "value": 0
+      }
+    ],
+    "actions": [
+      {
+        "selector": {
+          "type": "slider",
+          "channel": "slider:test:beta",
+          "geometry": {"x": 399, "y": 225, "width": 210, "height": 22}
+        },
+        "operation": "set_numeric",
+        "value": -20
+      }
+    ],
+    "assertions": [
+      {
+        "selector": {
+          "type": "slider",
+          "channel": "slider:test:beta",
+          "geometry": {"x": 399, "y": 225, "width": 210, "height": 22}
+        },
+        "expect": {
+          "connected": true,
+          "write_access": true
+        }
+      }
+    ],
+    "message_window": {
+      "visible": true,
+      "text_contains": [
+        "Channel Access exception",
+        "Channel write request failed",
+        "slider:test:beta"
+      ]
+    },
+    "stderr_contains": [
+      "Channel write request failed"
+    ],
+    "verify_pvs": [
+      {
+        "pv": "slider:test:beta",
+        "numeric_value": -35,
+        "numeric_tolerance": 0.000001
+      }
+    ]
+  },
+  {
     "name": "slider_gui_write_reaches_ca_pv",
     "display": "tests/test_Slider.adl",
+    "pv_snapshot": {
+      "min_entries": 10,
+      "entries": [
+        {
+          "pv": "slider:test:alpha",
+          "connected": true,
+          "numeric_value": 41.25,
+          "numeric_tolerance": 0.000001
+        }
+      ]
+    },
     "exit_after_ms": 4500,
     "actions": [
       {
@@ -1546,6 +1636,19 @@
     "name": "slider_shared_ca_reconnect_after_provider_restart",
     "display": "tests/test_Slider.adl",
     "restart_provider": true,
+    "stderr_contains": [
+      "QtEDM: Channel Access exception (Warning)"
+    ],
+    "stderr_excludes": [
+      "CA.Client.Exception"
+    ],
+    "message_window": {
+      "visible": true,
+      "text_contains": [
+        "Message Log started at ",
+        "QtEDM: Channel Access exception (Warning)"
+      ]
+    },
     "exit_after_ms": 30000,
     "writes": [
       {

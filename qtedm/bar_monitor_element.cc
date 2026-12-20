@@ -363,6 +363,17 @@ void BarMonitorElement::setRuntimeValue(double value)
   }
 }
 
+void BarMonitorElement::clearRuntimeValue()
+{
+  if (!hasRuntimeValue_) {
+    return;
+  }
+  hasRuntimeValue_ = false;
+  if (executeMode_ && runtimeConnected_) {
+    UpdateCoordinator::instance().requestParentUpdate(this);
+  }
+}
+
 void BarMonitorElement::setRuntimeLimits(double low, double high)
 {
   if (!std::isfinite(low) || !std::isfinite(high)) {
@@ -583,6 +594,10 @@ void BarMonitorElement::paintXcBar(QPainter &painter,
   /* Draw_display: the bar background, then the bar to the value. */
   if (!bar.isEmpty()) {
     painter.fillRect(bar, barTrackColor());
+  }
+  /* A connected channel without a usable value has no bar to draw; the
+   * sample value used in edit mode would read as the channel's. */
+  if (!bar.isEmpty() && (!executeMode_ || hasRuntimeValue_)) {
     const int length = vertical ? bar.height() : bar.width();
     int dim = static_cast<int>(normalizedSampleValue() * length + 0.49);
     dim = std::clamp(dim, 0, length);
@@ -914,6 +929,10 @@ void BarMonitorElement::paintFill(QPainter &painter,
     const QRectF &trackRect) const
 {
   if (!trackRect.isValid() || trackRect.isEmpty()) {
+    return;
+  }
+  /* A connected channel without a usable value has no bar to draw. */
+  if (executeMode_ && !hasRuntimeValue_) {
     return;
   }
 

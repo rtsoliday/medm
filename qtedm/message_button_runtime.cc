@@ -16,6 +16,7 @@
 #include "channel_access_context.h"
 #include "message_button_element.h"
 #include "pv_channel_manager.h"
+#include "qtedm_logging.h"
 #include "soft_pv_registry.h"
 #include "statistics_tracker.h"
 
@@ -303,8 +304,6 @@ bool MessageButtonRuntime::sendValue(const QString &value)
 bool MessageButtonRuntime::sendStringValue(const QString &value)
 {
   if (!PvChannelManager::instance().putValue(channelName_, value, false)) {
-    qWarning() << "Failed to write string" << value << "to"
-               << channelName_;
     return false;
   }
   AuditLogger::instance().logPut(channelName_, value,
@@ -330,8 +329,6 @@ bool MessageButtonRuntime::sendCharArrayValue(const QString &value)
 
   if (!PvChannelManager::instance().putCharArrayValue(channelName_,
       data, false)) {
-    qWarning() << "Failed to write char array" << value << "to"
-               << channelName_;
     return false;
   }
   AuditLogger::instance().logPut(channelName_, value, auditWidgetType());
@@ -354,7 +351,7 @@ bool MessageButtonRuntime::sendEnumValue(const QString &value)
     bool ok = false;
     const double numeric = value.toDouble(&ok);
     if (!ok || !std::isfinite(numeric)) {
-      qWarning() << "Failed to map message" << value << "to enumeration for"
+      qCWarning(qtedmOperatorLog) << "Failed to map message" << value << "to enumeration for"
                  << channelName_;
       return false;
     }
@@ -370,8 +367,6 @@ bool MessageButtonRuntime::sendEnumValue(const QString &value)
   }
 
   if (!PvChannelManager::instance().putValue(channelName_, toSend, false)) {
-    qWarning() << "Failed to write enum" << value << "to"
-               << channelName_;
     return false;
   }
   AuditLogger::instance().logPut(channelName_, static_cast<int>(toSend),
@@ -384,14 +379,12 @@ bool MessageButtonRuntime::sendNumericValue(const QString &value)
   bool ok = false;
   double numeric = value.toDouble(&ok);
   if (!ok || !std::isfinite(numeric)) {
-    qWarning() << "Failed to convert message" << value << "to numeric for"
+    qCWarning(qtedmOperatorLog) << "Failed to convert message" << value << "to numeric for"
                << channelName_;
     return false;
   }
 
   if (!PvChannelManager::instance().putValue(channelName_, numeric, false)) {
-    qWarning() << "Failed to write numeric" << value << "to"
-               << channelName_;
     return false;
   }
   AuditLogger::instance().logPut(channelName_, numeric,

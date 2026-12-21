@@ -9,6 +9,7 @@
 #include <QDebug>
 #include <QTimer>
 
+#include "ca_exception_handler.h"
 #include "ca_field_utils.h"
 #include "channel_access_context.h"
 #include "qtedm_logging.h"
@@ -96,6 +97,8 @@ SharedChannelManager::SharedChannelManager()
 
   gSharedChannelManager.store(this, std::memory_order_release);
   acceptingCallbacks_.store(true, std::memory_order_release);
+  CaExceptionHandler::setWriteRejectedHook(
+      &SharedChannelManager::writeRejectedCallback);
   connectionCompletionTimer_.setSingleShot(true);
   deliveryTimer_.start();
   connect(&connectionCompletionTimer_, &QTimer::timeout,
@@ -111,6 +114,7 @@ SharedChannelManager::SharedChannelManager()
 
 SharedChannelManager::~SharedChannelManager()
 {
+  CaExceptionHandler::setWriteRejectedHook(nullptr);
   acceptingCallbacks_.store(false, std::memory_order_release);
   gSharedChannelManager.store(nullptr, std::memory_order_release);
   shutdown();
@@ -633,6 +637,60 @@ void SharedChannelManager::accessRightsCallback(access_rights_handler_args args)
   event.firstFlag = args.ar.read_access;
   event.secondFlag = args.ar.write_access;
   manager->queueCallbackEvent(std::move(event));
+}
+
+/* The server refused a write this client made without a completion
+ * callback. It tells the client through an exception, on CA's thread, and
+ * posts no monitor, because the value did not change. */
+void SharedChannelManager::writeRejectedCallback(chid channelId)
+{
+  SharedChannelManager *manager = SharedChannelManager::instanceIfExists();
+  if (!channelId || !manager
+      || !manager->acceptingCallbacks_.load(std::memory_order_acquire)) {
+    return;
+  }
+  /* A channel made only for one write has no user data and no
+   * subscribers. */
+  const quint64 channelInstanceId =
+      channelInstanceIdFromUserData(ca_puser(channelId));
+  if (channelInstanceId == 0) {
+    return;
+  }
+  QMetaObject::invokeMethod(manager, [manager, channelInstanceId]() {
+        manager->handleWriteRejected(channelInstanceId);
+      }, Qt::QueuedConnection);
+}
+
+/* The control that made the write shows the value it asked for until the
+ * server reports one, and after a refusal the server reports nothing. The
+ * value the PV still holds is delivered again to every subscriber of the
+ * PV, so that control, and any other, shows it. */
+void SharedChannelManager::handleWriteRejected(quint64 channelInstanceId)
+{
+  if (!acceptingCallbacks_.load(std::memory_order_acquire)) {
+    return;
+  }
+  const SharedChannel *rejected = findChannelByInstanceId(channelInstanceId);
+  if (!rejected) {
+    return;
+  }
+  const QString pvName = rejected->key.pvName;
+  /* A callback may subscribe or unsubscribe, which changes channels_. */
+  QList<quint64> instanceIds;
+  for (const SharedChannel *channel : std::as_const(channels_)) {
+    if (channel && channel->connected && channel->key.pvName == pvName
+        && channel->cachedData.hasValue) {
+      instanceIds.append(channel->instanceId);
+    }
+  }
+  for (const quint64 instanceId : std::as_const(instanceIds)) {
+    if (SharedChannel *channel = findChannelByInstanceId(instanceId)) {
+      dispatchValueCallbacks(channel, ChannelDeliveryMode::kRealtime);
+    }
+    if (SharedChannel *channel = findChannelByInstanceId(instanceId)) {
+      dispatchValueCallbacks(channel, ChannelDeliveryMode::kPassive);
+    }
+  }
 }
 
 void SharedChannelManager::queueCallbackEvent(CallbackEvent event,

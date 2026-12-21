@@ -416,6 +416,20 @@ QFont medmIndicatorFont(int widgetHeight)
    * its height, chosen by dmGetBestFontWithInfo (utils.c) from the fonts'
    * ascent plus descent. */
   const int preferredHeight = widgetHeight / 8;
+  /* Bars and indicators ask for their font on every repaint, and the
+   * search below loads and measures several fonts, so the answer is kept
+   * for each height. Copies of a kept font share its loaded font data. */
+  static QHash<int, QFont> cache;
+  static LegacyFonts::WidgetDMAliasMode cacheMode
+      = LegacyFonts::widgetDMAliasMode();
+  if (cacheMode != LegacyFonts::widgetDMAliasMode()) {
+    cacheMode = LegacyFonts::widgetDMAliasMode();
+    cache.clear();
+  }
+  const auto cached = cache.constFind(preferredHeight);
+  if (cached != cache.constEnd()) {
+    return cached.value();
+  }
   const auto &aliases = textFontAliases();
   const int nFonts = static_cast<int>(aliases.size());
   const auto fontHeight = [&aliases](int index) {
@@ -439,7 +453,9 @@ QFont medmIndicatorFont(int widgetHeight)
     }
   }
   i = std::clamp(i, 0, nFonts - 1);
-  return LegacyFonts::font(aliases[i]);
+  const QFont font = LegacyFonts::font(aliases[i]);
+  cache.insert(preferredHeight, font);
+  return font;
 }
 
 int medmFontMaxAscent(const QFont &font)

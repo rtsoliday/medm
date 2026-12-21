@@ -44,13 +44,21 @@ void drawXcRect3d(QPainter &painter, int x, int y, int width, int height,
   if (width > 0) {
     --width;
   }
+  /* One-pixel fills cover the pixels the shadow lines would, without a pen
+   * change for every line: an indicator repaints these frames on each
+   * value. */
+  const QColor &upperLeft = raised ? shade1 : shade2;
+  const QColor &lowerRight = raised ? shade2 : shade1;
+  const auto line = [&painter](int x1, int y1, int x2, int y2,
+      const QColor &color) {
+    painter.fillRect(std::min(x1, x2), std::min(y1, y2),
+        std::abs(x2 - x1) + 1, std::abs(y2 - y1) + 1, color);
+  };
   for (int j = 0; j < kXcShadeDepth; ++j) {
-    painter.setPen(raised ? shade1 : shade2);
-    painter.drawLine(x + j, y + j, x + j, y + height - j);
-    painter.drawLine(x + j, y + j, x + width - j, y + j);
-    painter.setPen(raised ? shade2 : shade1);
-    painter.drawLine(x + j, y + height - j, x + width - j, y + height - j);
-    painter.drawLine(x + width - j, y + j, x + width - j, y + height - j);
+    line(x + j, y + j, x + j, y + height - j, upperLeft);
+    line(x + j, y + j, x + width - j, y + j, upperLeft);
+    line(x + j, y + height - j, x + width - j, y + height - j, lowerRight);
+    line(x + width - j, y + j, x + width - j, y + height - j, lowerRight);
   }
   if (width > 2 * kXcShadeDepth && height > 2 * kXcShadeDepth) {
     painter.fillRect(x + kXcShadeDepth, y + kXcShadeDepth,
@@ -482,10 +490,15 @@ void ScaleMonitorElement::paintXcIndicator(QPainter &painter,
 
   const QRect face(d, d, width - 2 * d, height - 2 * d);
   const int precision = effectivePrecision();
-  const QString upperText = xcFloatText(effectiveHighLimit(), precision);
-  const QString lowerText = xcFloatText(effectiveLowLimit(), precision);
-  const int maxValWidth = metrics.horizontalAdvance(upperText);
-  const int minValWidth = metrics.horizontalAdvance(lowerText);
+  /* The limits are drawn, and their widths used, only with a scale. */
+  const QString upperText = segments > 0
+      ? xcFloatText(effectiveHighLimit(), precision) : QString();
+  const QString lowerText = segments > 0
+      ? xcFloatText(effectiveLowLimit(), precision) : QString();
+  const int maxValWidth = segments > 0
+      ? metrics.horizontalAdvance(upperText) : 0;
+  const int minValWidth = segments > 0
+      ? metrics.horizontalAdvance(lowerText) : 0;
   int maxWidth = std::max(minValWidth, maxValWidth) + 2 * d;
   if (segments == 0) {
     maxWidth = face.width() - 2 * d;

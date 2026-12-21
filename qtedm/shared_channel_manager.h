@@ -159,8 +159,10 @@ private:
   static void valueCallback(struct event_handler_args args);
   static void controlInfoCallback(struct event_handler_args args);
   static void accessRightsCallback(struct access_rights_handler_args args);
+  static void writeRejectedCallback(chid channelId);
 
   /* Internal handlers */
+  void handleWriteRejected(quint64 channelInstanceId);
   void handleConnection(SharedChannel *channel, bool connected);
   void handleValue(SharedChannel *channel, const event_handler_args &args);
   void handleControlInfo(SharedChannel *channel, const event_handler_args &args);

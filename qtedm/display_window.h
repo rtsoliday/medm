@@ -228,6 +228,8 @@
 
 namespace {
 constexpr double kPvInfoTimeoutSeconds = 1.0;
+/* Object name of the QProcess of a running shell command. */
+constexpr char kShellCommandProcessName[] = "qtedmShellCommand";
 constexpr qint64 kEpicsEpochOffsetSeconds = 631152000; // 1990-01-01 -> 1970-01-01
 constexpr unsigned long kPvInfoArrayFetchLimit = 100000;
 constexpr int kPvInfoArrayPreviewCount = 5;

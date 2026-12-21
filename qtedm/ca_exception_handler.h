@@ -70,4 +70,11 @@ QString describe(const struct exception_handler_args &args);
 /* The number of exceptions received since QtEDM started, reported or not. */
 quint64 exceptionCount();
 
+/* Called, on CA's thread, with the channel of every write the server
+ * refused. A write made without a completion callback is refused this way,
+ * some time after the call that made it returned success. Pass nullptr to
+ * remove the hook. */
+using WriteRejectedHook = void (*)(chid channel);
+void setWriteRejectedHook(WriteRejectedHook hook);
+
 }  // namespace CaExceptionHandler

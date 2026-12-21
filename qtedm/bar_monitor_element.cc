@@ -438,13 +438,18 @@ void drawXcRect3d(QPainter &painter, const QRect &rect, int depth,
   const int y = rect.y();
   const int width = std::max(0, rect.width() - 1);
   const int height = std::max(0, rect.height() - 1);
+  /* One-pixel fills cover the pixels the shadow lines would, without a pen
+   * change for every line: a bar repaints these frames on each value. */
+  const auto line = [&painter](int x1, int y1, int x2, int y2,
+      const QColor &color) {
+    painter.fillRect(std::min(x1, x2), std::min(y1, y2),
+        std::abs(x2 - x1) + 1, std::abs(y2 - y1) + 1, color);
+  };
   for (int j = 0; j < depth; ++j) {
-    painter.setPen(upperLeft);
-    painter.drawLine(x + j, y + j, x + j, y + height - j);
-    painter.drawLine(x + j, y + j, x + width - j, y + j);
-    painter.setPen(lowerRight);
-    painter.drawLine(x + j, y + height - j, x + width - j, y + height - j);
-    painter.drawLine(x + width - j, y + j, x + width - j, y + height - j);
+    line(x + j, y + j, x + j, y + height - j, upperLeft);
+    line(x + j, y + j, x + width - j, y + j, upperLeft);
+    line(x + j, y + height - j, x + width - j, y + height - j, lowerRight);
+    line(x + width - j, y + j, x + width - j, y + height - j, lowerRight);
   }
   if (width > 2 * depth && height > 2 * depth) {
     painter.fillRect(x + depth, y + depth, width - 2 * depth,
@@ -485,13 +490,18 @@ void BarMonitorElement::paintXcBar(QPainter &painter,
 
   const QRect face(d, d, w - 2 * d, h - 2 * d);
   const int precision = effectivePrecision();
-  const QString upperText = xcFloatText(effectiveHighLimit(), precision);
-  const QString lowerText = xcFloatText(effectiveLowLimit(), precision);
+  /* The limits are drawn, and their widths used, only with a scale. */
+  const QString upperText = segments > 0
+      ? xcFloatText(effectiveHighLimit(), precision) : QString();
+  const QString lowerText = segments > 0
+      ? xcFloatText(effectiveLowLimit(), precision) : QString();
   /* Down and left bars put the lower limit where the upper one would be. */
   const QString &maxText = reversed ? lowerText : upperText;
   const QString &minText = reversed ? upperText : lowerText;
-  const int maxValWidth = metrics.horizontalAdvance(maxText);
-  const int minValWidth = metrics.horizontalAdvance(minText);
+  const int maxValWidth = segments > 0
+      ? metrics.horizontalAdvance(maxText) : 0;
+  const int minValWidth = segments > 0
+      ? metrics.horizontalAdvance(minText) : 0;
   int maxWidth = std::max(minValWidth, maxValWidth) + 2 * d;
   if (segments == 0) {
     maxWidth = face.width() - 2 * d;

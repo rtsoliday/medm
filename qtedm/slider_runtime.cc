@@ -266,6 +266,14 @@ void SliderRuntime::handleActivation(double value)
 
   /* Use SharedChannelManager for the put operation */
   if (!PvChannelManager::instance().putValue(channelName_, value, false)) {
+    /* The slider moved to the value before asking for the write. A write
+     * that was not made must not stay on screen as the PV's value. */
+    if (hasLastValue_) {
+      const double channelValue = lastValue_;
+      invokeOnElement([channelValue](SliderElement *element) {
+        element->setRuntimeValue(channelValue);
+      });
+    }
     return;
   }
   showNextValue_ = true;

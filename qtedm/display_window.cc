@@ -319,6 +319,18 @@ DisplayWindow::~DisplayWindow()
   if (undoStack_) {
     undoStack_->disconnect(this);
   }
+  /* A command started from this display keeps running when the display
+   * closes, as one started from MEDM does: deleting its QProcess with the
+   * display would kill it. The application takes it over. */
+  if (QCoreApplication *application = QCoreApplication::instance()) {
+    const QList<QProcess *> commands = findChildren<QProcess *>(
+        QLatin1String(kShellCommandProcessName), Qt::FindDirectChildrenOnly);
+    for (QProcess *command : commands) {
+      if (command->state() != QProcess::NotRunning) {
+        command->setParent(application);
+      }
+    }
+  }
 }
 
 
@@ -11739,6 +11751,17 @@ DisplayWindow::PvInfoContent DisplayWindow::buildPvInfoContent(QWidget *widget) 
   QSet<QString> seen;
   bool addedSection = false;
 
+  /* One wait for all of the object's PVs, as for a PV snapshot. Looking
+   * each PV up in turn froze every display for a second for each PV that
+   * did not answer, and a plot has up to nineteen. A PV the displays
+   * monitor but cannot reach is known to be unreachable at once, and the
+   * channels made here connect together. */
+  QStringList channelNames;
+  for (const auto &ref : refs) {
+    channelNames.append(ref.name);
+  }
+  const PvSnapshotChannels channels(channelNames, kPvInfoTimeoutSeconds);
+
   for (const auto &ref : refs) {
     const QString channel = ref.name;
     if (channel.isEmpty() || seen.contains(channel)) {
@@ -11746,7 +11769,25 @@ DisplayWindow::PvInfoContent DisplayWindow::buildPvInfoContent(QWidget *widget) 
     }
     seen.insert(channel);
     PvInfoChannelDetails details;
-    if (populatePvInfoDetails(channel, ref.channelId, details)) {
+    chid knownChannel = ref.channelId;
+    bool waitForConnection = true;
+    if (!knownChannel || ca_state(knownChannel) != cs_conn) {
+      chid found = nullptr;
+      if (channels.state(channel, &found)
+          != PvSnapshotChannels::State::kNotManaged) {
+        knownChannel = found;
+        waitForConnection = false;
+      }
+    }
+    bool populated = false;
+    if (channels.timeBudgetExceeded()) {
+      details.error = QStringLiteral(
+          "Not read: the earlier process variables took too long to answer.");
+    } else {
+      populated = populatePvInfoDetails(channel, knownChannel, details,
+          waitForConnection);
+    }
+    if (populated) {
       stream << formatPvInfoSection(details);
       if (details.hasArrayData) {
         content.arrays.append(details.arrayData);
@@ -26575,6 +26616,7 @@ void DisplayWindow::runShellCommand(const QString &command)
 #endif
 
   auto *process = new QProcess(this);
+  process->setObjectName(QLatin1String(kShellCommandProcessName));
   process->setProcessChannelMode(QProcess::ForwardedChannels);
   connect(process, &QProcess::errorOccurred, process,
       [process, trimmed](QProcess::ProcessError error) {
@@ -26838,7 +26880,10 @@ TextMonitorFormat DisplayWindow::parseTextMonitorFormat(
     return TextMonitorFormat::kDecimal;
   }
   if (normalized.compare(QStringLiteral("exponential"), Qt::CaseInsensitive)
-      == 0) {
+      == 0
+      || normalized.compare(QStringLiteral("decimal- exponential notation"),
+             Qt::CaseInsensitive)
+          == 0) {
     return TextMonitorFormat::kExponential;
   }
   if (normalized.compare(QStringLiteral("engineering"), Qt::CaseInsensitive)
@@ -26851,16 +26896,28 @@ TextMonitorFormat DisplayWindow::parseTextMonitorFormat(
           == 0) {
     return TextMonitorFormat::kEngineering;
   }
+  /* MEDM still accepts the format names of its early file versions:
+   * "decimal- exponential notation", "decimal- compact",
+   * "decimal- truncated" and the misspelt "hexidecimal". */
   if (normalized.compare(QStringLiteral("compact"), Qt::CaseInsensitive)
-      == 0) {
+      == 0
+      || normalized.compare(QStringLiteral("decimal- compact"),
+             Qt::CaseInsensitive)
+          == 0) {
     return TextMonitorFormat::kCompact;
   }
   if (normalized.compare(QStringLiteral("truncated"), Qt::CaseInsensitive)
-      == 0) {
+      == 0
+      || normalized.compare(QStringLiteral("decimal- truncated"),
+             Qt::CaseInsensitive)
+          == 0) {
     return TextMonitorFormat::kTruncated;
   }
   if (normalized.compare(QStringLiteral("hexadecimal"), Qt::CaseInsensitive)
-      == 0) {
+      == 0
+      || normalized.compare(QStringLiteral("hexidecimal"),
+             Qt::CaseInsensitive)
+          == 0) {
     return TextMonitorFormat::kHexadecimal;
   }
   if (normalized.compare(QStringLiteral("octal"), Qt::CaseInsensitive) == 0) {
@@ -26911,12 +26968,19 @@ PvLimitSource DisplayWindow::parseLimitSource(
 Qt::Alignment DisplayWindow::parseAlignment(
     const QString &value) const
 {
+  /* MEDM reads the old "vert. top", "vert. centered" and "vert. bottom"
+   * as left, centered and right. */
   if (value.compare(QStringLiteral("horiz. centered"), Qt::CaseInsensitive)
-      == 0) {
+      == 0
+      || value.compare(QStringLiteral("vert. centered"),
+             Qt::CaseInsensitive)
+          == 0) {
     return Qt::AlignHCenter | Qt::AlignTop;
   }
   if (value.compare(QStringLiteral("horiz. right"), Qt::CaseInsensitive)
-      == 0) {
+      == 0
+      || value.compare(QStringLiteral("vert. bottom"), Qt::CaseInsensitive)
+          == 0) {
     return Qt::AlignRight | Qt::AlignTop;
   }
   if (value.compare(QStringLiteral("center"), Qt::CaseInsensitive) == 0) {
@@ -27371,7 +27435,13 @@ int DisplayWindow::applyTestAction(const QJsonObject &action,
         || !value.isDouble()) {
       break;
     }
-    runtime->handleActivation(value.toDouble());
+    /* As a keyboard step does: the slider shows the value the operator
+     * chose, then asks for the write. */
+    element->runtimeValue_ = value.toDouble();
+    element->hasRuntimeValue_ = true;
+    element->dragValue_ = value.toDouble();
+    element->sendActivationValue(value.toDouble(), true);
+    element->update();
     return 1;
   }
   case CandidateKind::kWheel: {
@@ -27959,6 +28029,12 @@ QJsonObject DisplayWindow::testStateObject() const
       widgetObject[QStringLiteral("has_value")] = runtime->hasLastValue_;
       if (runtime->hasLastValue_) {
         widgetObject[QStringLiteral("numeric_value")] = runtime->lastValue_;
+      }
+      /* Where the slider's thumb is, which follows the operator before
+       * the channel answers. */
+      if (element->hasRuntimeValue_) {
+        widgetObject[QStringLiteral("displayed_value")] =
+            element->currentDisplayedValue();
       }
     }
     widgets.append(widgetObject);
@@ -35889,7 +35965,9 @@ bool DisplayWindow::loadElementNode(const AdlNode &node)
     loaded = loadSliderElement(node) != nullptr;
   } else if (name == QStringLiteral("wheel switch")) {
     loaded = loadWheelSwitchElement(node) != nullptr;
-  } else if (name == QStringLiteral("choice button")) {
+  } else if (name == QStringLiteral("choice button")
+      || name == QStringLiteral("button")) {
+    /* MEDM reads the old "button" object as a choice button. */
     loaded = loadChoiceButtonElement(node) != nullptr;
   } else if (name == QStringLiteral("menu")) {
     loaded = loadMenuElement(node) != nullptr;

@@ -1523,7 +1523,10 @@
         },
         "expect": {
           "connected": true,
-          "write_access": true
+          "write_access": true,
+          "numeric_value": -35,
+          "numeric_tolerance": 0.000001,
+          "displayed_value": -35
         }
       }
     ],
@@ -1556,7 +1559,8 @@
           "pv": "slider:test:alpha",
           "connected": true,
           "numeric_value": 41.25,
-          "numeric_tolerance": 0.000001
+          "numeric_tolerance": 0.000001,
+          "displayed_value": 41.25
         }
       ]
     },

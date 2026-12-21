@@ -11,6 +11,7 @@
 namespace {
 
 std::atomic<quint64> gExceptionCount{0};
+std::atomic<CaExceptionHandler::WriteRejectedHook> gWriteRejectedHook{nullptr};
 std::mutex gLimiterMutex;
 
 CaExceptionRateLimiter &limiter()
@@ -135,9 +136,23 @@ QString describe(const struct exception_handler_args &args)
   return text;
 }
 
+void setWriteRejectedHook(WriteRejectedHook hook)
+{
+  gWriteRejectedHook.store(hook, std::memory_order_release);
+}
+
 void handle(struct exception_handler_args args)
 {
   gExceptionCount.fetch_add(1, std::memory_order_relaxed);
+
+  /* Not rate limited: a control left showing a value the server refused
+   * misleads the operator however many exceptions came before. */
+  if (args.op == CA_OP_PUT && args.chid) {
+    if (const WriteRejectedHook hook
+            = gWriteRejectedHook.load(std::memory_order_acquire)) {
+      hook(args.chid);
+    }
+  }
 
   CaExceptionRateLimiter::Decision decision;
   {

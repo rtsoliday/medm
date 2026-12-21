@@ -211,6 +211,7 @@ private slots:
   void captureSkipsConnectedPvWithoutSample();
   void snapshotOfUnreachablePvsWaitsOnceNotOncePerPv();
   void snapshotDoesNotWaitForPvsTheDisplaysCannotReach();
+  void pvInfoWaitsOnceForUnreachablePvs();
   void snapshotChannelsLeaveOtherProvidersAlone();
   void attachFindsTheDisplayAlreadyOpen();
   void bringToFrontShowsAHiddenOrMinimizedDisplay();
@@ -220,6 +221,7 @@ private slots:
   void blockedObserveOnlyWriteIsListedWithoutRaising();
   void successfulWriteReportsNothing();
   void shellCommandsDoNotBlockTheGuiThread();
+  void shellCommandsOutliveTheirDisplay();
   void observeOnlyBlocksShellCommands();
   void shellCommandMacroChecksUseSubstitutionSites();
   void auditLogCodecRoundTripsEscapedFields();
@@ -276,6 +278,7 @@ private slots:
   void legacyFallingLineTakesDynamicAttribute_data();
   void legacyFallingLineTakesDynamicAttribute();
   void legacyOneLineDynamicBlocksKeepLaterObjects();
+  void legacyKeywordsLoadLikeMedm();
   void textUpdateShrinksPastExactFit();
   void textMonitorExecuteModeFastPathMatchesPaintAndShrink();
   void textMonitorRemoteDisplayRepaintsChangedCharacters();
@@ -1328,6 +1331,75 @@ void TestObserveOnlyControls::legacyOneLineDynamicBlocksKeepLaterObjects()
   QCOMPARE(dynamicOval->colorMode(), TextColorMode::kAlarm);
   QCOMPARE(dynamicOval->visibilityMode(), TextVisibilityMode::kIfNotZero);
   QVERIFY(window.ovalElements_.last()->channel(0).isEmpty());
+}
+
+/* Names MEDM still reads from its early file versions: the "button" object
+ * is a choice button (display.c), "vert. centered" and "vert. bottom" are
+ * centered and right alignment (medmText.c, medmTextUpdate.c), and text
+ * update formats may be "decimal- compact", "decimal- truncated",
+ * "decimal- exponential notation" or the misspelt "hexidecimal". */
+void TestObserveOnlyControls::legacyKeywordsLoadLikeMedm()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  QFile fixture(directory.filePath(QStringLiteral("legacy_keywords.adl")));
+  QVERIFY(fixture.open(QIODevice::WriteOnly));
+  QByteArray adl =
+      "file {\n\tname=\"legacy_keywords.adl\"\n\tversion=030102\n}\n"
+      "display {\n\tobject {\n\t\twidth=300\n\t\theight=300\n\t}\n"
+      "\tclr=14\n\tbclr=4\n}\n"
+      "button {\n\tobject {\n\t\tx=10\n\t\ty=10\n\t\twidth=80\n"
+      "\t\theight=40\n\t}\n\tcontrol {\n\t\tchan=\"legacy:choice\"\n"
+      "\t\tclr=14\n\t\tbclr=4\n\t}\n}\n";
+  const char *aligns[] = {"vert. top", "vert. centered", "vert. bottom"};
+  for (const char *align : aligns) {
+    adl += "text {\n\tobject {\n\t\tx=10\n\t\ty=60\n\t\twidth=80\n"
+        "\t\theight=20\n\t}\n\t\"basic attribute\" {\n\t\tclr=14\n\t}\n"
+        "\ttextix=\"label\"\n\talign=\"";
+    adl += align;
+    adl += "\"\n}\n";
+  }
+  const char *formats[] = {"decimal- compact", "decimal- truncated",
+      "decimal- truncated ", "decimal- exponential notation", "hexidecimal"};
+  for (const char *format : formats) {
+    adl += "\"text update\" {\n\tobject {\n\t\tx=10\n\t\ty=90\n"
+        "\t\twidth=80\n\t\theight=20\n\t}\n\tmonitor {\n"
+        "\t\tchan=\"legacy:value\"\n\t\tclr=14\n\t\tbclr=4\n\t}\n"
+        "\talign=\"vert. bottom\"\n\tformat=\"";
+    adl += format;
+    adl += "\"\n}\n";
+  }
+  QCOMPARE(fixture.write(adl), qint64(adl.size()));
+  fixture.close();
+
+  auto state = std::make_shared<DisplayState>();
+  state->editMode = true;
+  const QPalette palette = QApplication::palette();
+  const QFont font = QApplication::font();
+  DisplayWindow window(palette, palette, font, font,
+      std::weak_ptr<DisplayState>(state));
+  window.setAttribute(Qt::WA_DeleteOnClose, false);
+  QString error;
+  QVERIFY2(window.loadFromFile(fixture.fileName(), &error), qPrintable(error));
+
+  QCOMPARE(window.choiceButtonElements_.size(), 1);
+  QCOMPARE(window.choiceButtonElements_.first()->channel(),
+      QStringLiteral("legacy:choice"));
+
+  QCOMPARE(window.textElements_.size(), 3);
+  QVERIFY(window.textElements_.at(0)->textAlignment() & Qt::AlignLeft);
+  QVERIFY(window.textElements_.at(1)->textAlignment() & Qt::AlignHCenter);
+  QVERIFY(window.textElements_.at(2)->textAlignment() & Qt::AlignRight);
+
+  QCOMPARE(window.textMonitorElements_.size(), 5);
+  const TextMonitorFormat expected[] = {TextMonitorFormat::kCompact,
+      TextMonitorFormat::kTruncated, TextMonitorFormat::kTruncated,
+      TextMonitorFormat::kExponential, TextMonitorFormat::kHexadecimal};
+  for (int i = 0; i < 5; ++i) {
+    TextMonitorElement *monitor = window.textMonitorElements_.at(i);
+    QVERIFY2(monitor->format() == expected[i], formats[i]);
+    QVERIFY(monitor->textAlignment() & Qt::AlignRight);
+  }
 }
 
 /* MEDM's textUpdateDraw() keeps a text update's font when the text exactly
@@ -3830,6 +3902,61 @@ void TestObserveOnlyControls::snapshotDoesNotWaitForPvsTheDisplaysCannotReach()
   subscriptions.clear();
 }
 
+/* PV Info waits once for all of an object's PVs. It looked each one up in
+ * turn, a second for each that did not answer, with every display frozen:
+ * eight seconds for this strip chart. */
+void TestObserveOnlyControls::pvInfoWaitsOnceForUnreachablePvs()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  QFile fixture(directory.filePath(QStringLiteral("pv_info_chart.adl")));
+  QVERIFY(fixture.open(QIODevice::WriteOnly));
+  QByteArray adl =
+      "file {\n\tname=\"pv_info_chart.adl\"\n\tversion=030122\n}\n"
+      "display {\n\tobject {\n\t\tx=10\n\t\ty=10\n\t\twidth=300\n"
+      "\t\theight=200\n\t}\n\tclr=14\n\tbclr=4\n}\n"
+      "\"strip chart\" {\n\tobject {\n\t\tx=10\n\t\ty=10\n"
+      "\t\twidth=280\n\t\theight=180\n\t}\n\tplotcom {\n\t\tclr=14\n"
+      "\t\tbclr=4\n\t}\n\tperiod=60.000000\n";
+  QStringList names;
+  for (int pen = 0; pen < 8; ++pen) {
+    const QString name =
+        QStringLiteral("__qtedm_test:pv_info_no_such_pv:%1").arg(pen);
+    names.append(name);
+    adl += "\tpen[" + QByteArray::number(pen) + "] {\n\t\tchan=\""
+        + name.toLatin1() + "\"\n\t\tclr=14\n\t}\n";
+  }
+  adl += "}\n";
+  QCOMPARE(fixture.write(adl), qint64(adl.size()));
+  fixture.close();
+
+  auto state = std::make_shared<DisplayState>();
+  state->editMode = true;
+  const QPalette palette = QApplication::palette();
+  const QFont font = QApplication::font();
+  DisplayWindow window(palette, palette, font, font,
+      std::weak_ptr<DisplayState>(state));
+  window.setAttribute(Qt::WA_DeleteOnClose, false);
+  QString error;
+  QVERIFY2(window.loadFromFile(fixture.fileName(), &error), qPrintable(error));
+  QCOMPARE(window.stripChartElements_.size(), 1);
+
+  QElapsedTimer timer;
+  timer.start();
+  const DisplayWindow::PvInfoContent content =
+      window.buildPvInfoContent(window.stripChartElements_.first());
+  const qint64 elapsedMs = timer.elapsed();
+  QVERIFY2(elapsedMs < 3000,
+      qPrintable(QStringLiteral("PV Info took %1 ms").arg(elapsedMs)));
+
+  /* Each PV is still listed, as not connected. */
+  for (const QString &name : names) {
+    QVERIFY2(content.text.contains(name), qPrintable(name));
+  }
+  QCOMPARE(content.text.count(QStringLiteral("Channel is not connected.")),
+      names.size());
+}
+
 void TestObserveOnlyControls::snapshotChannelsLeaveOtherProvidersAlone()
 {
   auto &soft = SoftPvRegistry::instance();
@@ -4188,6 +4315,39 @@ void TestObserveOnlyControls::shellCommandsDoNotBlockTheGuiThread()
       || process->waitForStarted(1000));
   process->kill();
   QVERIFY(process->waitForFinished(3000));
+}
+
+void TestObserveOnlyControls::shellCommandsOutliveTheirDisplay()
+{
+  if (qEnvironmentVariableIntValue("QTEDM_TEST_RESTRICTED") == 1) {
+    QSKIP("Restricted tests do not execute external shell commands.");
+  }
+  /* MEDM's commands carry on when the display that started them closes.
+   * A QProcess deleted with its display would kill the command. */
+  const QString name = QStringLiteral("qtedmShellCommand");
+  QPointer<QProcess> process;
+  {
+    auto state = std::make_shared<DisplayState>();
+    DisplayWindow window(QApplication::palette(), QApplication::palette(),
+        QApplication::font(), QApplication::font(), state);
+    window.setAttribute(Qt::WA_DeleteOnClose, false);
+#ifdef Q_OS_WIN
+    window.runShellCommand(QStringLiteral("ping -n 30 127.0.0.1"));
+#else
+    window.runShellCommand(QStringLiteral("sleep 30"));
+#endif
+    process = window.findChild<QProcess *>(name);
+    QVERIFY(process);
+    QVERIFY(process->state() == QProcess::Running
+        || process->waitForStarted(1000));
+  }
+  QVERIFY2(process, "The command's process was deleted with its display");
+  QCOMPARE(process->state(), QProcess::Running);
+  QCOMPARE(process->parent(), static_cast<QObject *>(qApp));
+  process->kill();
+  QVERIFY(process->waitForFinished(3000));
+  /* A finished command deletes its own QProcess. */
+  QTRY_VERIFY(!process);
 }
 
 void TestObserveOnlyControls::observeOnlyBlocksShellCommands()

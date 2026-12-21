@@ -212,7 +212,10 @@ void TestMemoryGrowth::caInboxKeepsGlobalOrderWhenCoalescing()
     manager.callbackChannels_.insert(id);
   }
   using Kind = SharedChannelManager::CallbackKind;
-  const auto enqueue = [&](int id, Kind kind = Kind::kValue) {
+  /* MSVC with /Zc:twoPhase- does not resolve the Kind alias in a lambda
+   * default argument, so the default names the enumeration in full. */
+  const auto enqueue = [&](int id,
+      Kind kind = SharedChannelManager::CallbackKind::kValue) {
     SharedChannelManager::CallbackEvent event;
     event.kind = kind;
     event.channelInstanceId = id;

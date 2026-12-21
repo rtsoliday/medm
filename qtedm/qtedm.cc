@@ -62,7 +62,6 @@
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
 #include <xcb/xcb.h>
-#include "../medm/medmVersion.h"
 #ifdef Status
 #undef Status
 typedef int Status;
@@ -643,13 +642,8 @@ QByteArray remotePropertyName(const CommandLineOptions &options)
   const char *suffix = options.observeOnly
       ? "_EXEC_READONLY_FIXED"
       : (options.startInExecuteMode ? "_EXEC_FIXED" : "_EDIT_FIXED");
-#ifdef MEDM_VERSION_DIGITS
-  QByteArray base(MEDM_VERSION_DIGITS);
-#else
-  QByteArray base("QTEDM010000");
-#endif
-  base += suffix;
-  return base;
+  // Keep the X11 property names shared with MEDM 3.1.22 and earlier QtEDM builds.
+  return QByteArray("MEDM030122") + suffix;
 }
 
 struct RemoteContext {

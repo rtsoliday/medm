@@ -80,6 +80,14 @@ public:
   chid connectedChannelId(const QString &pvName,
       bool *monitored = nullptr) const;
 
+  /* Starts a new search for every channel that is not connected, and
+   * returns how many there were. Channel Access looks for a missing PV
+   * less and less often, down to once in five minutes, so after an IOC
+   * comes back a display can wait a long time to notice. Connected
+   * channels, and everything the displays have drawn from them, are left
+   * as they are. */
+  int retryDisconnectedChannels();
+
   /* Get current statistics */
   int uniqueChannelCount() const;
   int totalSubscriptionCount() const;

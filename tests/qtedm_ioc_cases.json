@@ -1701,6 +1701,77 @@
     ]
   },
   {
+    "name": "slider_reconnects_while_retry_connections_repeats",
+    "retry_connections_every_ms": 300,
+    "display": "tests/test_Slider.adl",
+    "restart_provider": true,
+    "stderr_contains": [
+      "QtEDM: Channel Access exception (Warning)"
+    ],
+    "stderr_excludes": [
+      "CA.Client.Exception"
+    ],
+    "message_window": {
+      "visible": true,
+      "text_contains": [
+        "Message Log started at ",
+        "QtEDM: Channel Access exception (Warning)",
+        "Retry Connections: Searching again for ",
+        "Retry Connections: All Channel Access channels are connected"
+      ]
+    },
+    "exit_after_ms": 30000,
+    "writes": [
+      {
+        "pv": "slider:test:alpha",
+        "value": "33.75"
+      }
+    ],
+    "assertions": [
+      {
+        "selector": {
+          "type": "slider",
+          "channel": "slider:test:alpha"
+        },
+        "allow_multiple": true,
+        "expect": {
+          "connected": true,
+          "write_access": true,
+          "runtime_limits_valid": true,
+          "runtime_precision": 2,
+          "numeric_value": 33.75,
+          "numeric_tolerance": 0.000001
+        }
+      },
+      {
+        "selector": {
+          "type": "slider",
+          "channel": "slider:test:alpha",
+          "geometry": {
+            "x": 60,
+            "y": 994,
+            "width": 500,
+            "height": 86
+          }
+        },
+        "expect": {
+          "low_limit": -12.5,
+          "high_limit": 84.30000305175781,
+          "precision": 2,
+          "runtime_limits_valid": true,
+          "runtime_precision": 2
+        }
+      }
+    ],
+    "verify_pvs": [
+      {
+        "pv": "slider:test:alpha",
+        "numeric_value": 33.75,
+        "numeric_tolerance": 0.000001
+      }
+    ]
+  },
+  {
     "name": "qtedm_pva_spinbox_reconnect_after_provider_restart",
     "provider": "pva",
     "display": "tests/test_QtEDMSafetyControls.adl",

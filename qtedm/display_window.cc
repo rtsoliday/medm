@@ -5,6 +5,7 @@
 #include "channel_access_context.h"
 #include "command_line_options.h"
 #include "extension_object_registry.h"
+#include "message_log.h"
 #include "qtedm_logging.h"
 #include "startup_timing.h"
 #include "audit_logger.h"
@@ -2330,6 +2331,52 @@ void DisplayWindow::exportWaterfallPlotData(WaterfallPlotElement *plot)
 QString DisplayWindow::filePath() const
 {
   return filePath_;
+}
+
+namespace {
+
+/* One spelling for a display file, whichever way it was reached. */
+QString normalizedDisplayPath(const QString &filePath)
+{
+  if (filePath.isEmpty()) {
+    return QString();
+  }
+  const QFileInfo info(filePath);
+  const QString canonical = info.canonicalFilePath();
+  return canonical.isEmpty() ? info.absoluteFilePath() : canonical;
+}
+
+}  // namespace
+
+DisplayWindow *DisplayWindow::findOpenDisplay(const DisplayState &state,
+    const QString &filePath, const QHash<QString, QString> &macros,
+    const DisplayWindow *except)
+{
+  const QString wanted = normalizedDisplayPath(filePath);
+  if (wanted.isEmpty()) {
+    return nullptr;
+  }
+  for (const auto &displayPtr : state.displays) {
+    DisplayWindow *display = displayPtr.data();
+    if (!display || display == except || display->embeddedDisplay_) {
+      continue;
+    }
+    if (display->macroDefinitions_ == macros
+        && normalizedDisplayPath(display->filePath_) == wanted) {
+      return display;
+    }
+  }
+  return nullptr;
+}
+
+void DisplayWindow::bringToFront()
+{
+  if (isMinimized()) {
+    showNormal();
+  } else {
+    show();
+  }
+  activateWindowWhenExposed(this);
 }
 
 
@@ -19714,46 +19761,21 @@ PvInfoDialog *DisplayWindow::ensurePvInfoDialog()
 
 void DisplayWindow::retryChannelConnections()
 {
-  QList<QPointer<DisplayWindow>> activeDisplays;
-  auto appendActiveDisplay = [&activeDisplays](DisplayWindow *display) {
-    if (!display || display->embeddedDisplay_
-        || !display->executeModeActive_) {
-      return;
-    }
-    for (const auto &existing : std::as_const(activeDisplays)) {
-      if (existing.data() == display) {
-        return;
-      }
-    }
-    activeDisplays.append(display);
-  };
-
-  if (auto state = state_.lock()) {
-    for (const auto &display : std::as_const(state->displays)) {
-      appendActiveDisplay(display.data());
-    }
-  }
-  appendActiveDisplay(this);
-
-  if (activeDisplays.isEmpty()) {
-    qInfo() << "Retry Connections: no active displays to restart";
+  /* As in MEDM, this only makes Channel Access look again for the PVs it
+   * has not found: displays stay in execute mode, so strip charts keep
+   * their history and connected widgets are not disturbed. It used to
+   * leave and re-enter execute mode in every display. PVA channels are
+   * left to pvAccess's own search. */
+  const int retried = PvChannelManager::instance().retryDisconnectedChannels();
+  if (retried == 0) {
+    /* MEDM posts this and rings the bell. */
+    MessageLog::post(MessageLog::Priority::kImportant, QStringLiteral(
+        "Retry Connections: All Channel Access channels are connected"));
+    QApplication::beep();
     return;
   }
-
-  for (const auto &display : std::as_const(activeDisplays)) {
-    if (display) {
-      display->leaveExecuteMode();
-    }
-  }
-  int restarted = 0;
-  for (const auto &display : std::as_const(activeDisplays)) {
-    if (display) {
-      display->enterExecuteMode();
-      ++restarted;
-    }
-  }
-  qInfo() << "Retry Connections: restarted subscriptions for"
-          << restarted << "display(s)";
+  MessageLog::post(MessageLog::Priority::kNormal, QStringLiteral(
+      "Retry Connections: Searching again for %1 channel(s)").arg(retried));
 }
 
 void DisplayWindow::showQtedmExtensionProperties(QWidget *widget)
@@ -31744,26 +31766,10 @@ void DisplayWindow::handleRelatedDisplayActivation(
 
   /* Check if a display with the same file path and macros is already open.
    * If found, bring it forward instead of creating a duplicate. */
-  for (const auto &displayPtr : state->displays) {
-    if (displayPtr.isNull()) {
-      continue;
-    }
-    DisplayWindow *existingWindow = displayPtr.data();
-    if (!existingWindow || existingWindow == this) {
-      continue;
-    }
-    /* Compare file paths and macro definitions */
-    if (existingWindow->filePath() == resolved
-        && existingWindow->macroDefinitions() == macros) {
-      /* Found an exact match - bring it forward */
-      if (existingWindow->isMinimized()) {
-        existingWindow->showNormal();
-      } else {
-        existingWindow->show();
-      }
-      activateWindowWhenExposed(existingWindow);
-      return;
-    }
+  if (DisplayWindow *existingWindow =
+          findOpenDisplay(*state, resolved, macros, this)) {
+    existingWindow->bringToFront();
+    return;
   }
 
   auto *newWindow = new DisplayWindow(palette(), resourcePaletteBase_,

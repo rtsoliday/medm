@@ -677,6 +677,11 @@ void WheelSwitchElement::setRuntimeLimits(double low, double high)
   if (high == 0.0 && low == 0.0) {
     high = 1.0;
   }
+  /* The limits come again with every value; the same ones change
+   * nothing. */
+  if (runtimeLimitsValid_ && runtimeLow_ == low && runtimeHigh_ == high) {
+    return;
+  }
   runtimeLow_ = low;
   runtimeHigh_ = high;
   runtimeLimitsValid_ = true;

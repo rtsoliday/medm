@@ -262,6 +262,8 @@ void TestCommandLine::parsesTestAutomationOptions()
       QStringLiteral("diagnostics"),
       QStringLiteral("-testExitAfterMs"),
       QStringLiteral("250"),
+      QStringLiteral("-testRetryConnectionsEveryMs"),
+      QStringLiteral("400"),
       QStringLiteral("screen.adl"),
   });
 
@@ -276,6 +278,7 @@ void TestCommandLine::parsesTestAutomationOptions()
   QCOMPARE(options.testReadyFilePath, QStringLiteral("/tmp/ready.flag"));
   QCOMPARE(options.testActiveTabId, QStringLiteral("diagnostics"));
   QCOMPARE(options.testExitAfterMs, 250);
+  QCOMPARE(options.testRetryConnectionsEveryMs, 400);
   QCOMPARE(options.displayFiles, QStringList{QStringLiteral("screen.adl")});
 }
 

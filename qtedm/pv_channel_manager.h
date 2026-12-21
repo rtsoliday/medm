@@ -39,6 +39,10 @@ public:
   void setObserveOnly(bool observeOnly);
   bool isObserveOnly() const;
 
+  /* Searches again for every Channel Access channel that is not connected
+   * and returns how many there were. See SharedChannelManager. */
+  int retryDisconnectedChannels();
+
   int uniqueChannelCount() const;
   int totalSubscriptionCount() const;
   int connectedChannelCount() const;

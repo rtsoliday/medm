@@ -18,6 +18,7 @@
 #include "slider_element.h"
 #include "slider_runtime.h"
 #include "soft_pv_registry.h"
+#include "strip_chart_element.h"
 #include "thermometer_element.h"
 #include "thermometer_runtime.h"
 #include "wheel_switch_element.h"
@@ -53,6 +54,22 @@ QImage render(QWidget &widget)
   return image;
 }
 
+/* Counts the times a widget is painted. */
+class PaintCounter : public QObject
+{
+public:
+  int paints = 0;
+
+protected:
+  bool eventFilter(QObject *, QEvent *event) override
+  {
+    if (event->type() == QEvent::Paint) {
+      ++paints;
+    }
+    return false;
+  }
+};
+
 }  // namespace
 
 class TestMonitorValues : public QObject
@@ -77,6 +94,9 @@ private slots:
   void sliderDropsItsValueWhenTheChannelReadsNaN();
   void wheelSwitchDropsItsValueWhenTheChannelReadsNaN();
   void infinityIsTreatedAsNoValue();
+
+  void stripChartIsNotRedrawnForLimitsThatHaveNotChanged();
+  void wheelSwitchIsNotRedrawnForLimitsThatHaveNotChanged();
 
 private:
   QString registerPv(const QString &suffix);
@@ -369,6 +389,60 @@ void TestMonitorValues::infinityIsTreatedAsNoValue()
   publish(name, std::numeric_limits<double>::infinity());
   QVERIFY(render(element) == withNaN);
   runtime.stop();
+}
+
+/* Every value a channel sends carries its limits again. The strip chart
+ * took each as new limits, discarded its drawn axes and pens, and redrew
+ * the whole chart: once for every value of every pen. Thirty-two charts
+ * at 10 Hz cost 29% of a core that way, and 5% without it. */
+void TestMonitorValues::stripChartIsNotRedrawnForLimitsThatHaveNotChanged()
+{
+  StripChartElement chart;
+  chart.resize(300, 200);
+  chart.setChannel(0, QStringLiteral("limits:test"));
+  chart.setExecuteMode(true);
+  chart.setRuntimeConnected(0, true);
+  chart.setRuntimeReadAccessKnown(0, true);
+  chart.setRuntimeReadAccess(0, true);
+  chart.setRuntimeLimits(0, 0.0, 1000.0);
+  chart.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&chart));
+  QTest::qWait(50);
+
+  PaintCounter counter;
+  chart.installEventFilter(&counter);
+  for (int i = 0; i < 200; ++i) {
+    chart.setRuntimeLimits(0, 0.0, 1000.0);
+  }
+  QTest::qWait(100);
+  QCOMPARE(counter.paints, 0);
+
+  /* Limits that do change are still applied and drawn. */
+  chart.setRuntimeLimits(0, 0.0, 2000.0);
+  QTRY_VERIFY(counter.paints > 0);
+  QCOMPARE(chart.penDisplayHighValue(0, PvLimitSource::kChannel), 2000.0);
+}
+
+void TestMonitorValues::wheelSwitchIsNotRedrawnForLimitsThatHaveNotChanged()
+{
+  WheelSwitchElement wheel;
+  wheel.resize(160, 40);
+  wheel.setExecuteMode(true);
+  wheel.setRuntimeLimits(-5.0, 5.0);
+  wheel.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&wheel));
+  QTest::qWait(50);
+
+  PaintCounter counter;
+  wheel.installEventFilter(&counter);
+  for (int i = 0; i < 200; ++i) {
+    wheel.setRuntimeLimits(-5.0, 5.0);
+  }
+  QTest::qWait(100);
+  QCOMPARE(counter.paints, 0);
+
+  wheel.setRuntimeLimits(-5.0, 50.0);
+  QTRY_VERIFY(counter.paints > 0);
 }
 
 QTEST_MAIN(TestMonitorValues)

@@ -47,6 +47,7 @@ struct CommandLineOptions {
   bool useBigMousePointer = false;
   bool testSave = false;
   int testExitAfterMs = -1;
+  int testRetryConnectionsEveryMs = -1;
   bool crashTest = false;
   bool enableAuditLog = true;
   QString invalidOption;

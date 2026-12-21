@@ -1931,6 +1931,81 @@ QString SharedChannelManager::lastPutError() const
   return lastPutError_;
 }
 
+int SharedChannelManager::retryDisconnectedChannels()
+{
+  ChannelAccessContext *context = ChannelAccessContext::instanceIfExists();
+  if (!context || !context->isInitialized()) {
+    return 0;
+  }
+  /* Subscriptions waiting to be cleared belong to the channels replaced
+   * below, and must go before their channels do. */
+  flushDeferredClearSubscriptions();
+
+  int retried = 0;
+  for (SharedChannel *channel : std::as_const(channels_)) {
+    if (!channel || channel->connected) {
+      continue;
+    }
+    if (channel->channelId && ca_state(channel->channelId) == cs_conn) {
+      /* It connected a moment ago and the news is on its way here. */
+      continue;
+    }
+
+    /* A new channel is searched for at once and at the fastest rate; the
+     * old one stays wherever the search had slowed to. The replacement
+     * gets a new instance id, so that anything still queued for the old
+     * channel is ignored. */
+    removeCallbackChannel(channel->instanceId);
+    instanceIdToChannel_.remove(channel->instanceId);
+    if (channel->subscriptionId) {
+      ca_clear_subscription(channel->subscriptionId);
+      channel->subscriptionId = nullptr;
+    }
+    if (channel->controlSubscriptionId) {
+      ca_clear_subscription(channel->controlSubscriptionId);
+      channel->controlSubscriptionId = nullptr;
+    }
+    if (channel->channelId) {
+      ca_replace_access_rights_event(channel->channelId, nullptr);
+      ca_set_puser(channel->channelId, nullptr);
+      ca_clear_channel(channel->channelId);
+      channel->channelId = nullptr;
+    }
+    channel->subscribed = false;
+    channel->accessKnown = false;
+    channel->canRead = false;
+    channel->canWrite = false;
+
+    channel->instanceId = nextChannelInstanceId_++;
+    {
+      std::lock_guard<std::mutex> lock(callbackMutex_);
+      callbackChannels_.insert(channel->instanceId);
+    }
+    instanceIdToChannel_.insert(channel->instanceId, channel);
+    const QByteArray pvBytes = channel->key.pvName.toLatin1();
+    const int status = ca_create_channel(pvBytes.constData(),
+        &SharedChannelManager::connectionCallback,
+        callbackUserDataForInstanceId(channel->instanceId),
+        CA_PRIORITY_DEFAULT, &channel->channelId);
+    if (status != ECA_NORMAL) {
+      qCWarning(qtedmOperatorLog)
+          << "SharedChannelManager: ca_create_channel failed for"
+          << channel->key.pvName << ":" << ca_message(status);
+      channel->channelId = nullptr;
+      continue;
+    }
+    ca_set_puser(channel->channelId,
+        callbackUserDataForInstanceId(channel->instanceId));
+    ca_replace_access_rights_event(channel->channelId,
+        &SharedChannelManager::accessRightsCallback);
+    ++retried;
+  }
+  if (retried > 0) {
+    ca_flush_io();
+  }
+  return retried;
+}
+
 chid SharedChannelManager::connectedChannelId(const QString &pvName,
     bool *monitored) const
 {

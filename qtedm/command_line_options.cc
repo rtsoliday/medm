@@ -96,6 +96,19 @@ CommandLineOptions parseCommandLine(const QStringList &args)
       } else {
         options.invalidOption = arg;
       }
+    } else if (arg == QLatin1String("-testRetryConnectionsEveryMs") ||
+               arg == QLatin1String("--test-retry-connections-every-ms")) {
+      if ((i + 1) < args.size()) {
+        bool ok = false;
+        const int value = args.at(++i).toInt(&ok);
+        if (!ok || value <= 0) {
+          options.invalidOption = arg;
+        } else {
+          options.testRetryConnectionsEveryMs = value;
+        }
+      } else {
+        options.invalidOption = arg;
+      }
     } else if (arg == QLatin1String("-testDumpState") ||
                arg == QLatin1String("--test-dump-state")) {
       if ((i + 1) < args.size()) {

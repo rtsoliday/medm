@@ -281,6 +281,11 @@ bool PvChannelManager::putArrayValue(const QString &pvName,
       ok ? QString() : SharedChannelManager::instance().lastPutError());
 }
 
+int PvChannelManager::retryDisconnectedChannels()
+{
+  return SharedChannelManager::instance().retryDisconnectedChannels();
+}
+
 int PvChannelManager::uniqueChannelCount() const
 {
   return SharedChannelManager::instance().uniqueChannelCount()

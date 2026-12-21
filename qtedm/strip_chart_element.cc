@@ -623,6 +623,13 @@ void StripChartElement::setRuntimeLimits(int index, double low, double high)
     high = low + 1.0;
   }
   Pen &pen = pens_[index];
+  /* Every value event carries the channel's limits again. Unchanged limits
+   * must not throw away the drawn axes and pens: that redrew the whole
+   * chart for each value of each pen. */
+  if (pen.runtimeLimitsValid && pen.runtimeLow == low
+      && pen.runtimeHigh == high) {
+    return;
+  }
   pen.runtimeLow = low;
   pen.runtimeHigh = high;
   pen.runtimeLimitsValid = true;

@@ -83,6 +83,8 @@
 #include "shell_command_element.h"
 #include "slider_element.h"
 #include "slider_runtime.h"
+#include "strip_chart_runtime.h"
+#include "shared_channel_manager.h"
 #include "soft_pv_registry.h"
 #include "strip_chart_element.h"
 #include "tabbed_display_element.h"
@@ -210,6 +212,10 @@ private slots:
   void snapshotOfUnreachablePvsWaitsOnceNotOncePerPv();
   void snapshotDoesNotWaitForPvsTheDisplaysCannotReach();
   void snapshotChannelsLeaveOtherProvidersAlone();
+  void attachFindsTheDisplayAlreadyOpen();
+  void bringToFrontShowsAHiddenOrMinimizedDisplay();
+  void retryConnectionsLeavesDisplaysRunning();
+  void retrySearchesAgainOnlyForDisconnectedChannels();
   void failedWriteIsReportedAsImportantWithItsReason();
   void blockedObserveOnlyWriteIsListedWithoutRaising();
   void successfulWriteReportsNothing();
@@ -3854,6 +3860,216 @@ void TestObserveOnlyControls::snapshotChannelsLeaveOtherProvidersAlone()
   PvSnapshotEntry entry;
   QVERIFY(window.captureSnapshotEntry(softName, entry, nullptr, &channels));
   QCOMPARE(entry.value.toDouble(), 4.25);
+}
+
+namespace {
+
+bool writeTestDisplay(const QString &path, const QByteArray &body)
+{
+  QFile file(path);
+  if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    return false;
+  }
+  file.write(
+      "file { name=\"test.adl\" version=030120 }\n"
+      "display { object { x=0 y=0 width=200 height=120 } clr=1 bclr=4 }\n"
+      "\"color map\" { ncolors=5 colors { ffffff, 000000, ff0000, 00ff00,"
+      " bbbbbb, } }\n");
+  file.write(body);
+  return true;
+}
+
+}  // namespace
+
+/* A display asked for with -attach (or by a related display button) that
+ * is already open with the same macros is brought forward, as in MEDM.
+ * QtEDM used to open another copy for every -attach request. */
+void TestObserveOnlyControls::attachFindsTheDisplayAlreadyOpen()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const QString panelPath = directory.filePath(QStringLiteral("panel.adl"));
+  const QString otherPath = directory.filePath(QStringLiteral("other.adl"));
+  const QByteArray body(
+      "text { object { x=10 y=10 width=100 height=20 }\n"
+      "  \"basic attribute\" { clr=1 } textix=\"$(P)\" }\n");
+  QVERIFY(writeTestDisplay(panelPath, body));
+  QVERIFY(writeTestDisplay(otherPath, body));
+
+  auto state = std::make_shared<DisplayState>();
+  state->editMode = true;
+  const QHash<QString, QString> sectorOne{
+      {QStringLiteral("P"), QStringLiteral("S1:")}};
+  const QHash<QString, QString> sectorTwo{
+      {QStringLiteral("P"), QStringLiteral("S2:")}};
+  DisplayWindow first(QApplication::palette(), QApplication::palette(),
+      QApplication::font(), QApplication::font(),
+      std::weak_ptr<DisplayState>(state));
+  first.setAttribute(Qt::WA_DeleteOnClose, false);
+  DisplayWindow second(QApplication::palette(), QApplication::palette(),
+      QApplication::font(), QApplication::font(),
+      std::weak_ptr<DisplayState>(state));
+  second.setAttribute(Qt::WA_DeleteOnClose, false);
+  QString error;
+  QVERIFY2(first.loadFromFile(panelPath, &error, sectorOne),
+      qPrintable(error));
+  QVERIFY2(second.loadFromFile(panelPath, &error, sectorTwo),
+      qPrintable(error));
+  state->displays.append(QPointer<DisplayWindow>(&first));
+  state->displays.append(QPointer<DisplayWindow>(&second));
+
+  /* The same file and the same macros: that display, not a new one. */
+  QCOMPARE(DisplayWindow::findOpenDisplay(*state, panelPath, sectorOne),
+      &first);
+  QCOMPARE(DisplayWindow::findOpenDisplay(*state, panelPath, sectorTwo),
+      &second);
+
+  /* The file reached by another spelling of its path is the same file. */
+  const QString roundabout = directory.path()
+      + QStringLiteral("/./panel.adl");
+  QCOMPARE(DisplayWindow::findOpenDisplay(*state, roundabout, sectorOne),
+      &first);
+
+  /* Other macros, no macros or another file are a different display. */
+  const QHash<QString, QString> sectorThree{
+      {QStringLiteral("P"), QStringLiteral("S3:")}};
+  DisplayWindow *none = nullptr;
+  QCOMPARE(DisplayWindow::findOpenDisplay(*state, panelPath, sectorThree),
+      none);
+  QCOMPARE(DisplayWindow::findOpenDisplay(*state, panelPath, {}), none);
+  QCOMPARE(DisplayWindow::findOpenDisplay(*state, otherPath, sectorOne),
+      none);
+  QCOMPARE(DisplayWindow::findOpenDisplay(*state,
+      directory.filePath(QStringLiteral("missing.adl")), sectorOne), none);
+  QCOMPARE(DisplayWindow::findOpenDisplay(*state, QString(), sectorOne),
+      none);
+
+  /* A related display button does not find the display it is on. */
+  QCOMPARE(DisplayWindow::findOpenDisplay(*state, panelPath, sectorOne,
+      &first), none);
+
+  /* A display that has been closed is no longer found. */
+  state->displays.removeAll(QPointer<DisplayWindow>(&first));
+  QCOMPARE(DisplayWindow::findOpenDisplay(*state, panelPath, sectorOne),
+      none);
+  state->displays.clear();
+}
+
+void TestObserveOnlyControls::bringToFrontShowsAHiddenOrMinimizedDisplay()
+{
+  auto state = std::make_shared<DisplayState>();
+  DisplayWindow window(QApplication::palette(), QApplication::palette(),
+      QApplication::font(), QApplication::font(),
+      std::weak_ptr<DisplayState>(state));
+  window.setAttribute(Qt::WA_DeleteOnClose, false);
+
+  QVERIFY(!window.isVisible());
+  window.bringToFront();
+  QVERIFY(window.isVisible());
+
+  window.showMinimized();
+  QCoreApplication::processEvents();
+  window.bringToFront();
+  QCoreApplication::processEvents();
+  QVERIFY(window.isVisible());
+  QVERIFY(!window.isMinimized());
+}
+
+/* Retry Connections used to leave and re-enter execute mode in every
+ * display, which threw away each strip chart's history and rebuilt every
+ * widget's connection. It now only looks again for missing PVs. */
+void TestObserveOnlyControls::retryConnectionsLeavesDisplaysRunning()
+{
+  MessageLog::installQtMessageHandler();
+  auto &soft = SoftPvRegistry::instance();
+  const QString pvName = QStringLiteral("__test:retry_strip");
+  soft.registerName(pvName, true);
+  registeredNames_.append(pvName);
+  soft.setConnected(pvName, true);
+  soft.publishValue(pvName, 3.0);
+
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const QString path = directory.filePath(QStringLiteral("chart.adl"));
+  QVERIFY(writeTestDisplay(path,
+      "\"strip chart\" { object { x=10 y=10 width=180 height=100 }\n"
+      "  plotcom { clr=1 bclr=4 }\n"
+      "  period=1.0 units=\"second\"\n"
+      "  pen[0] { chan=\"__test:retry_strip\" clr=2 } }\n"));
+
+  auto state = std::make_shared<DisplayState>();
+  state->editMode = false;
+  DisplayWindow window(QApplication::palette(), QApplication::palette(),
+      QApplication::font(), QApplication::font(),
+      std::weak_ptr<DisplayState>(state));
+  window.setAttribute(Qt::WA_DeleteOnClose, false);
+  QString error;
+  QVERIFY2(window.loadFromFile(path, &error), qPrintable(error));
+  state->displays.append(QPointer<DisplayWindow>(&window));
+  window.show();
+  window.enterExecuteMode();
+  QTRY_VERIFY(window.executeModeActive_);
+  QCOMPARE(window.stripChartRuntimes_.size(), 1);
+  StripChartElement *chart = window.stripChartRuntimes_.constBegin().key();
+  StripChartRuntime *runtime = window.stripChartRuntimes_.constBegin().value();
+  QVERIFY(chart);
+  QVERIFY(runtime);
+  QTRY_VERIFY_WITH_TIMEOUT(chart->sampleCount() > 0, 5000);
+  const int samplesBefore = chart->sampleCount();
+
+  const quint64 before = MessageLog::lastSequence();
+  window.retryChannelConnections();
+  QCoreApplication::processEvents();
+
+  /* The same display, still running, with the same strip chart runtime
+   * and all the samples it had. */
+  QVERIFY(window.executeModeActive_);
+  QCOMPARE(window.stripChartRuntimes_.size(), 1);
+  QCOMPARE(window.stripChartRuntimes_.constBegin().value(), runtime);
+  QVERIFY(chart->sampleCount() >= samplesBefore);
+
+  /* The operator is told what happened. */
+  const QVector<MessageLog::Entry> entries = MessageLog::entriesAfter(before);
+  QCOMPARE(entries.size(), 1);
+  QVERIFY2(entries.at(0).text.startsWith(
+      QStringLiteral("Retry Connections: ")), qPrintable(entries.at(0).text));
+
+  window.leaveExecuteMode();
+  state->displays.clear();
+}
+
+void TestObserveOnlyControls::retrySearchesAgainOnlyForDisconnectedChannels()
+{
+  auto &manager = PvChannelManager::instance();
+  const int alreadyMissing = manager.retryDisconnectedChannels();
+
+  QStringList names;
+  std::vector<SubscriptionHandle> subscriptions;
+  for (int index = 0; index < 3; ++index) {
+    const QString name =
+        QStringLiteral("__qtedm_test:retry_no_such_pv:%1").arg(index);
+    names.append(name);
+    subscriptions.push_back(manager.subscribe(name, DBR_TIME_DOUBLE, 1,
+        [](const SharedChannelData &) {}));
+  }
+  QCoreApplication::processEvents();
+
+  /* Each missing channel is searched for again, each time it is asked. */
+  QCOMPARE(manager.retryDisconnectedChannels(), alreadyMissing + 3);
+  QCOMPARE(manager.retryDisconnectedChannels(), alreadyMissing + 3);
+
+  /* They are still the displays' channels. */
+  for (const QString &name : names) {
+    bool monitored = false;
+    QVERIFY(!SharedChannelManager::instance().connectedChannelId(name,
+        &monitored));
+    QVERIFY(monitored);
+  }
+
+  /* Giving them up afterwards releases the replacement channels. */
+  subscriptions.clear();
+  QCoreApplication::processEvents();
+  QCOMPARE(manager.retryDisconnectedChannels(), alreadyMissing);
 }
 
 /* A write that is asked for and not made used to end in a line on stderr,

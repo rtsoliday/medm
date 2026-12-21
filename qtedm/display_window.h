@@ -820,6 +820,20 @@ public:
       const QHash<QString, QString> &macros = {});
   QString filePath() const;
 
+  /* The open top-level display that shows filePath with exactly these
+   * macros, or nullptr. MEDM brings such a display forward instead of
+   * opening a second copy of it, for a related display and for a display
+   * requested with -attach. except is never returned. */
+  static DisplayWindow *findOpenDisplay(const DisplayState &state,
+      const QString &filePath, const QHash<QString, QString> &macros,
+      const DisplayWindow *except = nullptr);
+  /* Shows the display, restores it if it is minimized, and raises it. */
+  void bringToFront();
+
+  /* What Retry Connections on the execute menu does: looks again for the
+   * Channel Access PVs that are not connected. Displays keep running. */
+  void retryChannelConnections();
+
   QJsonObject testStateObject() const;
   int applyTestAction(const QJsonObject &action, QString *errorMessage);
 
@@ -2165,8 +2179,6 @@ private:
   void showFindPvDialog() const;
 
   PvInfoDialog *ensurePvInfoDialog();
-
-  void retryChannelConnections();
 
   void showEditContextMenu(const QPoint &globalPos);
 

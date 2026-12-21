@@ -606,6 +606,10 @@ def run_case(case: dict, repo_root: Path, qtedm_bin: Path, cavput_bin: Path,
     actions_path.write_text(
         json.dumps(normalized_actions, indent=2), encoding="utf-8")
     command[1:1] = ["-testActions", native_child_path(actions_path)]
+  if case.get("retry_connections_every_ms") is not None:
+    command[1:1] = [
+        "-testRetryConnectionsEveryMs",
+        str(int(case["retry_connections_every_ms"]))]
   if case.get("pv_snapshot") is not None:
     command[1:1] = [
         "-testSavePvSnapshot", native_child_path(snapshot_path)]

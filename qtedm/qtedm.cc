@@ -133,6 +133,7 @@ void printUsage(const QString &program)
       "  [-testSavePvSnapshot output-file]\n"
       "  [-testReadyFile output-file]\n"
       "  [-testExitAfterMs milliseconds]\n"
+      "  [-testRetryConnectionsEveryMs milliseconds]\n"
       "  [-noMsg]\n"
       "  [-nolog]\n"
       "  [-remoteDisplay auto|on|off]\n"
@@ -2348,6 +2349,77 @@ int main(int argc, char *argv[])
   central->setLayout(layout);
   win.setCentralWidget(central);
 
+  /* Opens a display that another QtEDM asked for with -attach. Defined
+   * for every platform so that all of them compile it; only X11 has the
+   * means to deliver a request. */
+  auto remoteHandler =
+      [state, displayPalette, &palette, fixed10Font, fixed13Font, &win,
+          registerDisplayWindow](const QString &filename,
+              const QString &macroString, const QString &geometryString) {
+        fprintf(stdout, "\nFile Dispatch Request:\n");
+        if (!filename.isEmpty()) {
+          fprintf(stdout, "  filename = %s\n",
+              filename.toLocal8Bit().constData());
+        }
+        if (!macroString.isEmpty()) {
+          fprintf(stdout, "  macro = %s\n",
+              macroString.toLocal8Bit().constData());
+        }
+        if (!geometryString.isEmpty()) {
+          fprintf(stdout, "  geometry = %s\n",
+              geometryString.toLocal8Bit().constData());
+        }
+        fflush(stdout);
+
+        const QString resolved = resolveDisplayFile(filename);
+        if (resolved.isEmpty()) {
+          fprintf(stderr, "\nCannot access file: %s\n",
+              filename.toLocal8Bit().constData());
+          fflush(stderr);
+          return;
+        }
+
+        const MacroMap macros = parseMacroDefinitionString(macroString);
+        /* MEDM raises a display that is already open with these
+         * parameters; a launcher button pressed again must not pile up
+         * copies of it. */
+        if (DisplayWindow *existing =
+                DisplayWindow::findOpenDisplay(*state, resolved, macros)) {
+          fprintf(stdout,
+              "  Found existing display with same parameters\n");
+          fflush(stdout);
+          existing->bringToFront();
+          return;
+        }
+        auto *displayWin = new DisplayWindow(displayPalette, palette,
+            fixed10Font, fixed13Font,
+            std::weak_ptr<DisplayState>(state));
+        QString errorMessage;
+        if (!displayWin->loadFromFile(resolved, &errorMessage, macros)) {
+          const QString message = errorMessage.isEmpty()
+              ? QStringLiteral("Failed to open display:\n%1").arg(resolved)
+              : errorMessage;
+          QMessageBox::critical(&win, QStringLiteral("Open Display"),
+              message);
+          delete displayWin;
+          return;
+        }
+
+        if (!geometryString.isEmpty()) {
+          const auto spec = geometrySpecFromString(geometryString);
+          if (spec) {
+            applyCommandLineGeometry(displayWin, *spec);
+          } else {
+            fprintf(stderr, "\nInvalid geometry: %s\n",
+                geometryString.toLocal8Bit().constData());
+            fflush(stderr);
+          }
+        }
+
+        registerDisplayWindow(displayWin);
+      };
+  Q_UNUSED(remoteHandler);
+
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
   if (remoteContext.active) {
     remoteContext.hostWindow = static_cast<Window>(win.winId());
@@ -2365,61 +2437,6 @@ int main(int argc, char *argv[])
             remote->propertyRegistered = false;
           }
         });
-    auto remoteHandler =
-        [state, displayPalette, &palette, fixed10Font, fixed13Font, &win,
-            registerDisplayWindow](const QString &filename,
-                const QString &macroString, const QString &geometryString) {
-          fprintf(stdout, "\nFile Dispatch Request:\n");
-          if (!filename.isEmpty()) {
-            fprintf(stdout, "  filename = %s\n",
-                filename.toLocal8Bit().constData());
-          }
-          if (!macroString.isEmpty()) {
-            fprintf(stdout, "  macro = %s\n",
-                macroString.toLocal8Bit().constData());
-          }
-          if (!geometryString.isEmpty()) {
-            fprintf(stdout, "  geometry = %s\n",
-                geometryString.toLocal8Bit().constData());
-          }
-          fflush(stdout);
-
-          const QString resolved = resolveDisplayFile(filename);
-          if (resolved.isEmpty()) {
-            fprintf(stderr, "\nCannot access file: %s\n",
-                filename.toLocal8Bit().constData());
-            fflush(stderr);
-            return;
-          }
-
-          const MacroMap macros = parseMacroDefinitionString(macroString);
-          auto *displayWin = new DisplayWindow(displayPalette, palette,
-              fixed10Font, fixed13Font,
-              std::weak_ptr<DisplayState>(state));
-          QString errorMessage;
-          if (!displayWin->loadFromFile(resolved, &errorMessage, macros)) {
-            const QString message = errorMessage.isEmpty()
-                ? QStringLiteral("Failed to open display:\n%1").arg(resolved)
-                : errorMessage;
-            QMessageBox::critical(&win, QStringLiteral("Open Display"),
-                message);
-            delete displayWin;
-            return;
-          }
-
-          if (!geometryString.isEmpty()) {
-            const auto spec = geometrySpecFromString(geometryString);
-            if (spec) {
-              applyCommandLineGeometry(displayWin, *spec);
-            } else {
-              fprintf(stderr, "\nInvalid geometry: %s\n",
-                  geometryString.toLocal8Bit().constData());
-              fflush(stderr);
-            }
-          }
-
-          registerDisplayWindow(displayWin);
-        };
     remoteFilter = std::make_unique<RemoteRequestFilter>(
         remoteContext.propertyAtom, remoteContext.hostWindow, remoteHandler);
     if (QCoreApplication *core = QCoreApplication::instance()) {
@@ -2546,6 +2563,19 @@ int main(int argc, char *argv[])
       return 1;
     }
     QPointer<DisplayWindow> captureTarget(testCaptureWindow);
+    if (options.testRetryConnectionsEveryMs > 0 && captureTarget) {
+      /* Chooses Retry Connections over and over, so that a test can take
+       * an IOC away and bring it back while channels are being replaced. */
+      auto *retryTimer = new QTimer(&app);
+      retryTimer->setInterval(options.testRetryConnectionsEveryMs);
+      QObject::connect(retryTimer, &QTimer::timeout, &app,
+          [captureTarget]() {
+            if (captureTarget) {
+              captureTarget->retryChannelConnections();
+            }
+          });
+      retryTimer->start();
+    }
     QTimer::singleShot(options.testExitAfterMs, &app,
         [state, dumpPath = options.testDumpStatePath,
             capturePath = options.testCaptureScreenshotPath,

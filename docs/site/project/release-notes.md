@@ -1,5 +1,24 @@
 # Release notes
 
+## QtEDM 1.2.0
+
+Changes since QtEDM 1.1.0.
+
+### Behavior changes
+
+- **Less traffic over ssh -X.** Over a network X connection QtEDM sends every repainted pixel, so when `DISPLAY` names a host, as SSH X11 forwarding sets it, QtEDM repaints only the widgets that changed and not the area between them, a text monitor repaints only the characters that changed, and a window that repaints a large area is paced to about 10 million pixels per second, never slower than twice per second. Alarm and disconnect changes are not paced. A local display, NoMachine, or VNC is not affected. `-remoteDisplay auto|on|off` or `QTEDM_REMOTE_DISPLAY` overrides the automatic choice. Use `ssh -C` as well.
+
+### Fixes
+
+- A graphic with alarm color on a Channel Access text channel, such as a `stringin` record, shows the channel's alarm color as MEDM does. A Channel Access server cannot convert text that is not a number, such as `hello`, to the number a graphic asked for, so no alarm state arrived: QtEDM 1.0.0 drew such a graphic green whatever the alarm state. Graphics now subscribe to a text channel as text. In visibility rules and calculations, text that is not a number counts as 0, as in MEDM; text that is a number, such as `12.5`, still counts as that number, where MEDM uses 0.
+- A slider returns to the PV's value when the IOC refuses its write, as for a record with `DISP` set. It kept showing the value the operator chose, because a refused Channel Access write is reported by an exception and no new value. QtEDM now delivers the PV's current value again to every object on that PV when a write is refused. A slider whose write could not be made at all, as when the channel has just disconnected, returns to the PV's value as well.
+- A menu, choice button, or wheel switch whose write could not be made at all, as when the channel has just disconnected, returns to the PV's value. It kept showing the operator's choice until the PV's value next changed.
+- A wheel switch writes every step of a held button or arrow key. When the PV's value returned to what it was during a hold, as after the IOC refused the first step, the next step showed its value without writing it.
+- **PV Info** waits once for all the PVs of an object. It looked each PV up in turn and froze every display for up to a second for each PV that did not answer, so a plot with unreachable PVs could freeze QtEDM for many seconds. A PV that the displays already monitor and cannot reach is now reported as not connected at once.
+- A Shell Command keeps running when the display that started it closes, as in MEDM. Closing the display ended a command that was still running, such as an `xterm` started without `&`.
+- Display files that use names from MEDM's early file versions load as in MEDM: the `button` object is a choice button, the alignments `vert. centered` and `vert. bottom` are centered and right, and the text update formats `decimal- compact`, `decimal- truncated`, `decimal- exponential notation`, and `hexidecimal` are compact, truncated, exponential, and hexadecimal. They were ignored, which left the default alignment or decimal format.
+- Bars and scale monitors drawn with a frame use less CPU when their values change. Each repaint looked up the widget's font again and drew the frame line by line. What they draw is unchanged.
+
 ## QtEDM 1.1.0
 
 Changes since QtEDM 1.0.0. `qtedm -version` and **Help > About QtEDM** report the release.
@@ -37,7 +56,6 @@ Changes since QtEDM 1.0.0. `qtedm -version` and **Help > About QtEDM** report th
 - **Graphics drawn as by MEDM's X server.** Ovals cover the pixels of `XFillArc` and `XDrawArc`, dashed and wide lines use 4-pixel dashes and butt caps, outline rectangles thinner than their line width are drawn, display images fill their object without smoothing, and a composite's static graphics stack in display order and are clipped to its object when it has a channel.
 - **Qt warnings go to standard error**, as MEDM's messages do, even when standard error is not a terminal, unless `QT_FORCE_STDERR_LOGGING` is already set. Shell commands inherit that setting.
 - **Large displays fill faster.** When Channel Access delivers more events than QtEDM's inbox holds, each channel keeps its newest value instead of losing the oldest events, which could be a channel's only value, and only elements whose stacking order changed are restacked.
-- **Less traffic over ssh -X.** Over a network X connection QtEDM sends every repainted pixel, so when `DISPLAY` names a host, as SSH X11 forwarding sets it, QtEDM repaints only the widgets that changed and not the area between them, a text monitor repaints only the characters that changed, and a window that repaints a large area is paced to about 10 million pixels per second, never slower than twice per second. Alarm and disconnect changes are not paced. A local display, NoMachine, or VNC is not affected. `-remoteDisplay auto|on|off` or `QTEDM_REMOTE_DISPLAY` overrides the automatic choice. Use `ssh -C` as well.
 
 ### Fixes
 
@@ -72,14 +90,6 @@ Changes since QtEDM 1.0.0. `qtedm -version` and **Help > About QtEDM** report th
 - An archive strip chart whose live channel disconnects, or whose history arrives while that channel is gone, keeps its history and keeps scrolling with a gap for the time the channel is gone. It repeated the last value, which scrolled on as if the channel were still reporting, or with no other live channel stopped with that value at the right edge. Once the channel reports again, the line joins the samples on either side of the gap, as it joins archived samples.
 - An archive strip chart that merges live data shows a live value whose timestamp is ahead of this computer's clock, as from an IOC whose clock runs ahead, at the time it arrives. Such a value was dropped, so the chart kept showing the previous value at its right edge.
 - `make clean` works on Windows, and QtEDM compiles without warnings.
-- A graphic with alarm color on a Channel Access text channel, such as a `stringin` record, shows the channel's alarm color as MEDM does. A Channel Access server cannot convert text that is not a number, such as `hello`, to the number a graphic asked for, so no alarm state arrived: QtEDM 1.0.0 drew such a graphic green whatever the alarm state. Graphics now subscribe to a text channel as text. In visibility rules and calculations, text that is not a number counts as 0, as in MEDM; text that is a number, such as `12.5`, still counts as that number, where MEDM uses 0.
-- A slider returns to the PV's value when the IOC refuses its write, as for a record with `DISP` set. It kept showing the value the operator chose, because a refused Channel Access write is reported by an exception and no new value. QtEDM now delivers the PV's current value again to every object on that PV when a write is refused. A slider whose write could not be made at all, as when the channel has just disconnected, returns to the PV's value as well.
-- A menu, choice button, or wheel switch whose write could not be made at all, as when the channel has just disconnected, returns to the PV's value. It kept showing the operator's choice until the PV's value next changed.
-- A wheel switch writes every step of a held button or arrow key. When the PV's value returned to what it was during a hold, as after the IOC refused the first step, the next step showed its value without writing it.
-- **PV Info** waits once for all the PVs of an object. It looked each PV up in turn and froze every display for up to a second for each PV that did not answer, so a plot with unreachable PVs could freeze QtEDM for many seconds. A PV that the displays already monitor and cannot reach is now reported as not connected at once.
-- A Shell Command keeps running when the display that started it closes, as in MEDM. Closing the display ended a command that was still running, such as an `xterm` started without `&`.
-- Display files that use names from MEDM's early file versions load as in MEDM: the `button` object is a choice button, the alignments `vert. centered` and `vert. bottom` are centered and right, and the text update formats `decimal- compact`, `decimal- truncated`, `decimal- exponential notation`, and `hexidecimal` are compact, truncated, exponential, and hexadecimal. They were ignored, which left the default alignment or decimal format.
-- Bars and scale monitors drawn with a frame use less CPU when their values change. Each repaint looked up the widget's font again and drew the frame line by line. What they draw is unchanged.
 
 ### Known issues
 

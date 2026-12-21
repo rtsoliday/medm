@@ -1550,6 +1550,197 @@
     ]
   },
   {
+    "name": "wheel_switch_write_rejected_by_ioc_is_reported",
+    "display": "tests/test_WheelSwitch.adl",
+    "exit_after_ms": 4500,
+    "pre_writes": [
+      {
+        "pv": "wheel:test:eta",
+        "value": 3.125
+      },
+      {
+        "pv": "wheel:test:eta.DISP",
+        "value": 1
+      }
+    ],
+    "post_writes": [
+      {
+        "pv": "wheel:test:eta.DISP",
+        "value": 0
+      }
+    ],
+    "actions": [
+      {
+        "selector": {
+          "type": "wheel_switch",
+          "channel": "wheel:test:eta"
+        },
+        "operation": "set_numeric",
+        "value": 5.5
+      }
+    ],
+    "assertions": [
+      {
+        "selector": {
+          "type": "wheel_switch",
+          "channel": "wheel:test:eta",
+          "geometry": {"x": 170, "y": 620, "width": 92, "height": 34}
+        },
+        "expect": {
+          "connected": true,
+          "write_access": true,
+          "numeric_value": 3.125,
+          "numeric_tolerance": 0.000001,
+          "displayed_value": 3.125
+        }
+      }
+    ],
+    "message_window": {
+      "visible": true,
+      "text_contains": [
+        "Channel Access exception",
+        "Channel write request failed",
+        "wheel:test:eta"
+      ]
+    },
+    "stderr_contains": [
+      "Channel write request failed"
+    ],
+    "verify_pvs": [
+      {
+        "pv": "wheel:test:eta",
+        "numeric_value": 3.125,
+        "numeric_tolerance": 0.000001
+      }
+    ]
+  },
+  {
+    "name": "choice_button_write_rejected_by_ioc_is_reported",
+    "display": "tests/test_ChoiceButton.adl",
+    "exit_after_ms": 4500,
+    "pre_writes": [
+      {
+        "pv": "cb:aux:1574",
+        "value": 2
+      },
+      {
+        "pv": "cb:aux:1574.DISP",
+        "value": 1
+      }
+    ],
+    "post_writes": [
+      {
+        "pv": "cb:aux:1574.DISP",
+        "value": 0
+      }
+    ],
+    "actions": [
+      {
+        "selector": {
+          "type": "choice_button",
+          "channel": "cb:aux:1574"
+        },
+        "operation": "select_index",
+        "value": 0
+      }
+    ],
+    "assertions": [
+      {
+        "selector": {
+          "type": "choice_button",
+          "channel": "cb:aux:1574",
+          "geometry": {"x": 870, "y": 234, "width": 280, "height": 26}
+        },
+        "expect": {
+          "connected": true,
+          "write_access": true,
+          "selected_index": 2,
+          "displayed_index": 2
+        }
+      }
+    ],
+    "message_window": {
+      "visible": true,
+      "text_contains": [
+        "Channel Access exception",
+        "Channel write request failed",
+        "cb:aux:1574"
+      ]
+    },
+    "stderr_contains": [
+      "Channel write request failed"
+    ],
+    "verify_pvs": [
+      {
+        "pv": "cb:aux:1574",
+        "contains": "AUTO"
+      }
+    ]
+  },
+  {
+    "name": "menu_write_rejected_by_ioc_is_reported",
+    "display": "tests/test_Menu.adl",
+    "exit_after_ms": 4500,
+    "pre_writes": [
+      {
+        "pv": "mn:aux:3579",
+        "value": 2
+      },
+      {
+        "pv": "mn:aux:3579.DISP",
+        "value": 1
+      }
+    ],
+    "post_writes": [
+      {
+        "pv": "mn:aux:3579.DISP",
+        "value": 0
+      }
+    ],
+    "actions": [
+      {
+        "selector": {
+          "type": "menu",
+          "channel": "mn:aux:3579"
+        },
+        "operation": "select_index",
+        "value": 0
+      }
+    ],
+    "assertions": [
+      {
+        "selector": {
+          "type": "menu",
+          "channel": "mn:aux:3579",
+          "geometry": {"x": 890, "y": 420, "width": 220, "height": 60}
+        },
+        "expect": {
+          "connected": true,
+          "write_access": true,
+          "selected_index": 2,
+          "displayed_index": 2
+        }
+      }
+    ],
+    "message_window": {
+      "visible": true,
+      "text_contains": [
+        "Channel Access exception",
+        "Channel write request failed",
+        "mn:aux:3579"
+      ]
+    },
+    "stderr_contains": [
+      "Channel write request failed"
+    ],
+    "verify_pvs": [
+      {
+        "pv": "mn:aux:3579",
+        "contains": "AUTO"
+      }
+    ]
+  },
+  {
     "name": "slider_gui_write_reaches_ca_pv",
     "display": "tests/test_Slider.adl",
     "pv_snapshot": {

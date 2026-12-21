@@ -359,7 +359,12 @@ def wait_for_file(path: Path, process: subprocess.Popen,
     if path.exists():
       return
     if process.poll() is not None:
-      break
+      # Not a timeout: say how the process ended, with what it wrote to
+      # stderr when that is a pipe.
+      _, stderr = process.communicate()
+      raise CaseFailure(
+          f"Process exited with status {process.returncode} before writing "
+          f"{path.name}\nSTDERR:\n{stderr or ''}")
     time.sleep(0.1)
   raise CaseFailure(f"Timed out waiting for {path.name}")
 

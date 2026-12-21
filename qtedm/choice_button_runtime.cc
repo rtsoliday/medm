@@ -291,6 +291,11 @@ void ChoiceButtonRuntime::handleActivation(int value)
 
   dbr_enum_t toSend = static_cast<dbr_enum_t>(value);
   if (!PvChannelManager::instance().putValue(channelName_, toSend, false)) {
+    /* The button was checked before the write was asked for. A write that
+     * was not made must not stay on screen as the PV's value. */
+    invokeOnElement([](ChoiceButtonElement *element) {
+      element->restoreRuntimeValue();
+    });
     return;
   }
   showNextValue_ = true;

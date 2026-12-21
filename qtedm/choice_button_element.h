@@ -51,6 +51,7 @@ public:
   void setRuntimeWriteAccess(bool writeAccess);
   void setRuntimeLabels(const QStringList &labels);
   void setRuntimeValue(int value);
+  void restoreRuntimeValue();
 
   void setActivationCallback(const std::function<void(int)> &callback);
 

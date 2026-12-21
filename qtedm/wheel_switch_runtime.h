@@ -17,6 +17,7 @@ class DisplayWindow;
 class WheelSwitchRuntime : public QObject
 {
   friend class DisplayWindow;
+  friend class TestObserveOnlyControls;
 public:
   explicit WheelSwitchRuntime(WheelSwitchElement *element);
   ~WheelSwitchRuntime() override;

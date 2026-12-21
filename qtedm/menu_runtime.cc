@@ -293,6 +293,12 @@ void MenuRuntime::handleActivation(int value)
 
   dbr_enum_t toSend = static_cast<dbr_enum_t>(value);
   if (!PvChannelManager::instance().putValue(channelName_, toSend, false)) {
+    /* The menu showed the entry before the write was asked for. A write
+     * that was not made must not stay on screen as the PV's value. */
+    const int channelValue = lastValue_;
+    invokeOnElement([channelValue](MenuElement *element) {
+      element->setRuntimeValue(channelValue);
+    });
     return;
   }
   showNextValue_ = true;

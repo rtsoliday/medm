@@ -21,8 +21,10 @@
 #include "window_utils.h"
 #include "help_dialog.h"
 
+#include <QAbstractButton>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
@@ -27391,7 +27393,15 @@ int DisplayWindow::applyTestAction(const QJsonObject &action,
         || !value.isDouble()) {
       break;
     }
-    runtime->handleActivation(value.toInt());
+    /* As the operator's choice does: the menu shows the entry, then asks
+     * for the write. */
+    auto *combo = element->findChild<QComboBox *>();
+    const int index = value.toInt();
+    if (!combo || index < 0 || index >= combo->count()) {
+      break;
+    }
+    combo->setCurrentIndex(index);
+    emit combo->activated(index);
     return 1;
   }
   case CandidateKind::kChoice: {
@@ -27401,7 +27411,13 @@ int DisplayWindow::applyTestAction(const QJsonObject &action,
         || !value.isDouble()) {
       break;
     }
-    runtime->handleActivation(value.toInt());
+    /* As a click does: the button is checked, then asks for the write. */
+    QAbstractButton *button = element->buttonGroup_
+        ? element->buttonGroup_->button(value.toInt()) : nullptr;
+    if (!button) {
+      break;
+    }
+    button->click();
     return 1;
   }
   case CandidateKind::kMessage: {
@@ -27451,7 +27467,9 @@ int DisplayWindow::applyTestAction(const QJsonObject &action,
         || !value.isDouble()) {
       break;
     }
-    runtime->handleActivation(value.toDouble());
+    /* As a typed value does: the switch shows the value, then asks for
+     * the write. */
+    element->activateValue(value.toDouble(), true);
     return 1;
   }
   case CandidateKind::kWaterfall: {
@@ -28279,6 +28297,10 @@ QJsonObject DisplayWindow::testStateObject() const
       widgetObject[QStringLiteral("selected_index")] = runtime->lastValue_;
       widgetObject[QStringLiteral("labels")] =
           stringListToJson(runtime->enumStrings_);
+      /* The button that is checked, which follows the operator before the
+       * channel answers. */
+      widgetObject[QStringLiteral("displayed_index")] =
+          element->buttonGroup_ ? element->buttonGroup_->checkedId() : -1;
     }
     widgets.append(widgetObject);
   }
@@ -28312,6 +28334,12 @@ QJsonObject DisplayWindow::testStateObject() const
         widgetObject[QStringLiteral("displayed_value")] =
             runtime->enumStrings_.at(runtime->lastValue_);
       }
+      /* The entry the menu shows, which follows the operator before the
+       * channel answers. */
+      if (const auto *combo = element->findChild<QComboBox *>()) {
+        widgetObject[QStringLiteral("displayed_index")] =
+            combo->currentIndex();
+      }
     }
     widgets.append(widgetObject);
   }
@@ -28338,6 +28366,12 @@ QJsonObject DisplayWindow::testStateObject() const
       widgetObject[QStringLiteral("has_value")] = runtime->hasLastValue_;
       if (runtime->hasLastValue_) {
         widgetObject[QStringLiteral("numeric_value")] = runtime->lastValue_;
+      }
+      /* The value the digits show, which follows the operator before the
+       * channel answers. */
+      if (element->hasRuntimeValue_) {
+        widgetObject[QStringLiteral("displayed_value")] =
+            element->displayedValue();
       }
     }
     widgets.append(widgetObject);

@@ -730,6 +730,9 @@ void WheelSwitchElement::setRuntimeValue(double value)
   bool changed = firstValue || std::abs(value - runtimeValue_) > valueEpsilon();
   runtimeValue_ = value;
   hasRuntimeValue_ = true;
+  /* The switch now shows the channel's value, so a step back to the value
+   * last sent is a new request and must be written. */
+  hasLastSentValue_ = false;
   if (changed) {
     const QRegion region = layoutCacheValid_
         ? QRegion(cachedLayoutBounds_.toAlignedRect()) : QRegion(rect());
@@ -1974,9 +1977,11 @@ void WheelSwitchElement::sendValue(double value, bool forceSend)
     return;
   }
   if (forceSend || changed) {
-    activationCallback_(value);
+    /* Recorded first: the callback may deliver the channel's value, which
+     * forgets the value sent. */
     lastSentValue_ = value;
     hasLastSentValue_ = true;
+    activationCallback_(value);
   }
 }
 

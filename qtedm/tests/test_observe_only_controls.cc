@@ -100,6 +100,7 @@
 #include "waterfall_plot_element.h"
 #include "waterfall_plot_runtime.h"
 #include "wheel_switch_element.h"
+#include "wheel_switch_runtime.h"
 #include "window_utils.h"
 
 namespace {
@@ -170,6 +171,10 @@ private slots:
   void barValueBoxShowsNoValueBeforeFirstValue();
   void choiceButtonDoesNotWriteChannelThatIsNotEnum();
   void enumControlsShowIocValueAfterWrite();
+  void wheelSwitchShowsIocValueAfterWrite();
+  void controlsShowChannelValueWhenWriteIsNotMade_data();
+  void controlsShowChannelValueWhenWriteIsNotMade();
+  void wheelSwitchRepeatWritesAgainAfterChannelValueReturns();
   void oversizedRelatedDisplayStaysFitted_data();
   void oversizedRelatedDisplayStaysFitted();
   void init();
@@ -8145,6 +8150,221 @@ void TestObserveOnlyControls::enumControlsShowIocValueAfterWrite()
   choiceRuntime.handleChannelData(data);
   QCOMPARE(group->checkedId(), 0);
   choiceRuntime.started_ = false;
+}
+
+/* The same for a wheel switch. What it shows is seen through its next
+ * step: from 50, PageUp writes 60, the IOC rejects it and posts 50, and
+ * PageUp writes 60 again. A switch still showing 60 would write 70. */
+void TestObserveOnlyControls::wheelSwitchShowsIocValueAfterWrite()
+{
+  auto &soft = SoftPvRegistry::instance();
+  const QString name = QStringLiteral("__test:wheel_rejected_write");
+  soft.registerName(name, true);
+  soft.setConnected(name, true);
+  registeredNames_.append(name);
+
+  QWidget parent;
+  WheelSwitchElement element(&parent);
+  element.resize(160, 40);
+  PvLimits limits;
+  limits.lowSource = PvLimitSource::kDefault;
+  limits.lowDefault = 0.0;
+  limits.highSource = PvLimitSource::kDefault;
+  limits.highDefault = 100.0;
+  limits.precisionSource = PvLimitSource::kDefault;
+  limits.precisionDefault = 0;
+  element.setLimits(limits);
+  element.setChannel(name);
+  element.setExecuteMode(true);
+  WheelSwitchRuntime runtime(&element);
+  runtime.channelName_ = name;
+  runtime.started_ = true;
+  runtime.connected_ = true;
+  runtime.lastWriteAccess_ = true;
+  QList<double> writes;
+  element.setActivationCallback([&writes, &runtime](double value) {
+    writes.append(value);
+    runtime.handleActivation(value);
+  });
+  element.setRuntimeConnected(true);
+  element.setRuntimeWriteAccess(true);
+
+  SharedChannelData data;
+  data.connected = true;
+  data.hasValue = true;
+  data.isNumeric = true;
+  data.numericValue = 50.0;
+  runtime.handleChannelData(data);
+
+  QTest::keyClick(&element, Qt::Key_PageUp);
+  SoftPvInfoSnapshot snapshot;
+  QVERIFY(soft.infoSnapshot(name, snapshot));
+  QCOMPARE(snapshot.value, 60.0);
+  runtime.handleChannelData(data);
+  QTest::keyClick(&element, Qt::Key_PageUp);
+  QCOMPARE(writes, QList<double>({60.0, 60.0}));
+  runtime.started_ = false;
+}
+
+/* A write that could not be made at all, here to a PV that accepts none,
+ * is followed by no value from the channel. The control showed the
+ * operator's choice before asking for the write and must go back to the
+ * channel's value by itself, as the slider does. The menu, choice button
+ * and wheel switch kept showing the choice. */
+void TestObserveOnlyControls::controlsShowChannelValueWhenWriteIsNotMade_data()
+{
+  QTest::addColumn<QString>("control");
+
+  QTest::newRow("menu") << QStringLiteral("menu");
+  QTest::newRow("choice-button") << QStringLiteral("choice button");
+  QTest::newRow("wheel-switch") << QStringLiteral("wheel switch");
+}
+
+void TestObserveOnlyControls::controlsShowChannelValueWhenWriteIsNotMade()
+{
+  QFETCH(QString, control);
+  auto &soft = SoftPvRegistry::instance();
+  const QString name = QStringLiteral("__test:write_not_made");
+  soft.registerName(name, false);
+  soft.setConnected(name, true);
+  registeredNames_.append(name);
+
+  SharedChannelData data;
+  data.connected = true;
+  data.hasValue = true;
+  data.isEnum = true;
+  data.nativeFieldType = DBF_ENUM;
+  data.enumValue = 0;
+  data.enumStrings = QStringList{QStringLiteral("Off"), QStringLiteral("On")};
+
+  if (control == QLatin1String("menu")) {
+    MenuElement menu;
+    menu.setChannel(name);
+    menu.setExecuteMode(true);
+    MenuRuntime menuRuntime(&menu);
+    menuRuntime.channelName_ = name;
+    menuRuntime.started_ = true;
+    menuRuntime.connected_ = true;
+    menuRuntime.lastReadAccessKnown_ = true;
+    menuRuntime.lastReadAccess_ = true;
+    menuRuntime.lastWriteAccess_ = true;
+    menuRuntime.handleChannelData(data);
+    auto *combo = menu.findChild<QComboBox *>();
+    QVERIFY(combo);
+    QCOMPARE(combo->currentIndex(), 0);
+    {
+      const QSignalBlocker blocker(combo);
+      combo->setCurrentIndex(1);
+    }
+    menuRuntime.handleActivation(1);
+    QCOMPARE(combo->currentIndex(), 0);
+    menuRuntime.started_ = false;
+    return;
+  }
+
+  if (control == QLatin1String("choice button")) {
+    ChoiceButtonElement choice;
+    choice.setChannel(name);
+    choice.setExecuteMode(true);
+    ChoiceButtonRuntime choiceRuntime(&choice);
+    choiceRuntime.channelName_ = name;
+    choiceRuntime.started_ = true;
+    choiceRuntime.connected_ = true;
+    choiceRuntime.lastReadAccessKnown_ = true;
+    choiceRuntime.lastReadAccess_ = true;
+    choiceRuntime.lastWriteAccess_ = true;
+    choiceRuntime.handleChannelData(data);
+    auto *group = choice.findChild<QButtonGroup *>();
+    QVERIFY(group);
+    QCOMPARE(group->checkedId(), 0);
+    {
+      const QSignalBlocker blocker(group);
+      QVERIFY(group->button(1));
+      group->button(1)->setChecked(true);
+    }
+    choiceRuntime.handleActivation(1);
+    QCOMPARE(group->checkedId(), 0);
+    choiceRuntime.started_ = false;
+    return;
+  }
+
+  /* The wheel switch is seen through its next step, as above: both PageUp
+   * steps start from the channel's 50. */
+  QWidget parent;
+  WheelSwitchElement wheel(&parent);
+  wheel.resize(160, 40);
+  PvLimits limits;
+  limits.lowSource = PvLimitSource::kDefault;
+  limits.lowDefault = 0.0;
+  limits.highSource = PvLimitSource::kDefault;
+  limits.highDefault = 100.0;
+  limits.precisionSource = PvLimitSource::kDefault;
+  limits.precisionDefault = 0;
+  wheel.setLimits(limits);
+  wheel.setChannel(name);
+  wheel.setExecuteMode(true);
+  WheelSwitchRuntime wheelRuntime(&wheel);
+  wheelRuntime.channelName_ = name;
+  wheelRuntime.started_ = true;
+  wheelRuntime.connected_ = true;
+  wheelRuntime.lastWriteAccess_ = true;
+  QList<double> writes;
+  wheel.setActivationCallback([&writes, &wheelRuntime](double value) {
+    writes.append(value);
+    wheelRuntime.handleActivation(value);
+  });
+  wheel.setRuntimeConnected(true);
+  wheel.setRuntimeWriteAccess(true);
+  SharedChannelData numeric;
+  numeric.connected = true;
+  numeric.hasValue = true;
+  numeric.isNumeric = true;
+  numeric.numericValue = 50.0;
+  wheelRuntime.handleChannelData(numeric);
+  QTest::keyClick(&wheel, Qt::Key_PageUp);
+  QTest::keyClick(&wheel, Qt::Key_PageUp);
+  QCOMPARE(writes, QList<double>({60.0, 60.0}));
+  wheelRuntime.started_ = false;
+}
+
+/* A held button or arrow key repeats without forcing the write, so a step
+ * to the value last sent was shown but not written. After the IOC rejects
+ * the first step of a hold and the switch returns to the channel's 50, the
+ * first repeat steps to 51 again: the switch showed 51 while the channel
+ * held 50, and the next repeat wrote 52. Each repeat must write the value
+ * it shows. */
+void TestObserveOnlyControls::
+    wheelSwitchRepeatWritesAgainAfterChannelValueReturns()
+{
+  QWidget parent;
+  WheelSwitchElement element(&parent);
+  element.resize(160, 40);
+  PvLimits limits;
+  limits.lowSource = PvLimitSource::kDefault;
+  limits.lowDefault = 0.0;
+  limits.highSource = PvLimitSource::kDefault;
+  limits.highDefault = 100.0;
+  limits.precisionSource = PvLimitSource::kDefault;
+  limits.precisionDefault = 0;
+  element.setLimits(limits);
+  QList<double> writes;
+  element.setActivationCallback([&writes](double value) {
+    writes.append(value);
+  });
+  element.setExecuteMode(true);
+  element.setRuntimeConnected(true);
+  element.setRuntimeWriteAccess(true);
+  element.setRuntimeValue(50.0);
+  parent.show();
+  QCoreApplication::processEvents();
+
+  QTest::keyPress(&element, Qt::Key_Up);
+  QCOMPARE(writes, QList<double>({51.0}));
+  element.setRuntimeValue(50.0);
+  QTRY_VERIFY2_WITH_TIMEOUT(writes.size() >= 2,
+      "The held key did not repeat", 3000);
+  QTest::keyRelease(&element, Qt::Key_Up);
+  QCOMPARE(writes.at(1), 51.0);
 }
 
 void TestObserveOnlyControls::scaleMonitorValueBoxMatchesXcIndicator()

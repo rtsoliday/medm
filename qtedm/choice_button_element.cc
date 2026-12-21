@@ -622,6 +622,13 @@ void ChoiceButtonElement::setRuntimeValue(int value)
   update();
 }
 
+/* Checks the button of the channel's value again, after a click whose
+ * write was not made. */
+void ChoiceButtonElement::restoreRuntimeValue()
+{
+  setRuntimeValue(runtimeValue_);
+}
+
 void ChoiceButtonElement::setActivationCallback(
     const std::function<void(int)> &callback)
 {

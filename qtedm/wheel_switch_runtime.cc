@@ -241,6 +241,18 @@ void WheelSwitchRuntime::handleActivation(double value)
   }
 
   if (!PvChannelManager::instance().putValue(channelName_, value, false)) {
+    /* The switch showed the value before the write was asked for. A write
+     * that was not made must not stay on screen as the PV's value. */
+    if (hasLastValue_) {
+      const double channelValue = lastValue_;
+      invokeOnElement([channelValue](WheelSwitchElement *element) {
+        element->setRuntimeValue(channelValue);
+      });
+    } else {
+      invokeOnElement([](WheelSwitchElement *element) {
+        element->clearRuntimeValue();
+      });
+    }
     return;
   }
   showNextValue_ = true;

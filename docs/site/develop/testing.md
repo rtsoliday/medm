@@ -35,6 +35,10 @@ request cleanup and image cancellation are covered by `test_archives_snapshots`
 and `test_display_import_ndarray`. These are short regression tests; they do not
 replace a multi-day soak test with representative displays and reconnects.
 
+`test_property_monitors` runs small Channel Access servers inside the test, on
+the loopback interface only. They refuse property monitors in the ways that old
+gateways and the Arinax MD3 device server do. It needs no IOC.
+
 On hosts that prohibit external command execution and native plugin fixtures,
 run `QTEDM_TEST_RESTRICTED=1 make test-qtedm-unit`. This explicitly skips the
 shell helper and GUI shell-command execution tests, native plugin discovery

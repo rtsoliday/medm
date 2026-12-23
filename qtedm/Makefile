@@ -340,6 +340,7 @@ QTEDM_UNIT_TEST_NAMES = test_command_line \
                         test_memory_growth \
                         test_soft_pv_registry \
                         test_ca_exception_handler \
+                        test_property_monitors \
                         test_message_window \
                         test_monitor_values \
                         test_update_coordinator \
@@ -413,6 +414,9 @@ test_ca_exception_handler_OBJS = \
   $(OBJ_DIR)/test_ca_exception_handler.$(OBJEXT) \
   $(OBJ_DIR)/ca_exception_handler.$(OBJEXT) \
   $(OBJ_DIR)/message_log.$(OBJEXT)
+test_property_monitors_OBJS = \
+  $(OBJ_DIR)/test_property_monitors.$(OBJEXT) \
+  $(filter-out $(OBJ_DIR)/qtedm.$(OBJEXT),$(qtedm_OBJS))
 test_monitor_values_OBJS = \
   $(OBJ_DIR)/test_monitor_values.$(OBJEXT) \
   $(filter-out $(OBJ_DIR)/qtedm.$(OBJEXT),$(qtedm_OBJS))
@@ -578,7 +582,7 @@ QTEDM_TEST_ISOLATION = \
     EPICS_PVA_ADDR_LIST=127.0.0.1 EPICS_PVA_AUTO_ADDR_LIST=NO; \
   unset EPICS_CA_NAME_SERVERS EPICS_PVA_NAME_SERVERS EPICS_DISPLAY_PATH \
     QTEDM_ARCHIVER_URL QTEDM_ARCHIVER_PROVIDER QTEDM_PLUGIN_PATH \
-    MEDM_EXEC_LIST
+    QTEDM_NO_PROPERTY_HOSTS MEDM_EXEC_LIST
 
 # Optional interoperability check; keep SDDS out of the normal dependencies.
 SDDS2STREAM ?= sdds2stream

@@ -7,11 +7,15 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QHostAddress>
+#include <QHostInfo>
+#include <QRegularExpression>
 #include <QTimer>
 
 #include "ca_exception_handler.h"
 #include "ca_field_utils.h"
 #include "channel_access_context.h"
+#include "message_log.h"
 #include "qtedm_logging.h"
 #include "startup_timing.h"
 #include "statistics_tracker.h"
@@ -41,6 +45,9 @@ constexpr size_t kCallbackDrainMaximum = 4096;
 constexpr size_t kDisconnectDrainMaximum = 32768;
 constexpr qint64 kCallbackDrainBudgetMs = 8;
 constexpr qint64 kCallbackLifecycleDrainBudgetMs = 24;
+constexpr char kNoPropertyHostsVariable[] = "QTEDM_NO_PROPERTY_HOSTS";
+/* The port of a Channel Access server unless EPICS_CA_SERVER_PORT is set. */
+constexpr int kDefaultCaServerPort = 5064;
 std::atomic<SharedChannelManager *> gSharedChannelManager{nullptr};
 
 size_t callbackPayloadSize(const event_handler_args &args)
@@ -73,6 +80,33 @@ quint64 channelInstanceIdFromUserData(const void *userData)
   return static_cast<quint64>(reinterpret_cast<quintptr>(userData));
 }
 
+/* The DBR type that carries a native type's limits, precision, units and
+ * states, or -1 for a type that has none. */
+chtype controlInfoType(short nativeFieldType)
+{
+  switch (nativeFieldType) {
+  case DBR_ENUM:
+    return DBR_CTRL_ENUM;
+  case DBR_CHAR:
+  case DBR_SHORT:
+  case DBR_LONG:
+  case DBR_FLOAT:
+  case DBR_DOUBLE:
+    return DBR_CTRL_DOUBLE;
+  default:
+    return -1;
+  }
+}
+
+/* The channel's server as the CA library names it, "host:port", or
+ * "<disconnected>". */
+QString serverName(chid channelId)
+{
+  char name[256] = "";
+  ca_get_host_name(channelId, name, sizeof(name));
+  return QString::fromLatin1(name);
+}
+
 } // namespace
 
 /* SharedChannelManager implementation */
@@ -99,6 +133,8 @@ SharedChannelManager::SharedChannelManager()
   acceptingCallbacks_.store(true, std::memory_order_release);
   CaExceptionHandler::setWriteRejectedHook(
       &SharedChannelManager::writeRejectedCallback);
+  CaExceptionHandler::setMonitorRefusedHook(
+      &SharedChannelManager::monitorRefusedCallback);
   connectionCompletionTimer_.setSingleShot(true);
   deliveryTimer_.start();
   connect(&connectionCompletionTimer_, &QTimer::timeout,
@@ -110,11 +146,13 @@ SharedChannelManager::SharedChannelManager()
     connect(core, &QCoreApplication::aboutToQuit, this,
         &SharedChannelManager::shutdown);
   }
+  addListedServers();
 }
 
 SharedChannelManager::~SharedChannelManager()
 {
   CaExceptionHandler::setWriteRejectedHook(nullptr);
+  CaExceptionHandler::setMonitorRefusedHook(nullptr);
   acceptingCallbacks_.store(false, std::memory_order_release);
   gSharedChannelManager.store(nullptr, std::memory_order_release);
   shutdown();
@@ -503,21 +541,20 @@ void SharedChannelManager::requestControlInfo(SharedChannel *channel)
   }
 
   /* Use cached field type from connection callback */
-  short fieldType = channel->cachedData.nativeFieldType;
-  chtype controlType = 0;
+  const chtype controlType =
+      controlInfoType(channel->cachedData.nativeFieldType);
+  if (controlType < 0) {
+    return;
+  }
 
-  switch (fieldType) {
-  case DBR_ENUM:
-    controlType = DBR_CTRL_ENUM;
-    break;
-  case DBR_CHAR:
-  case DBR_SHORT:
-  case DBR_LONG:
-  case DBR_FLOAT:
-  case DBR_DOUBLE:
-    controlType = DBR_CTRL_DOUBLE;
-    break;
-  default:
+  if (refusesPropertyMonitors(channel)) {
+    readControlInfo(channel);
+    return;
+  }
+  if (listedServerLookups_ > 0) {
+    /* This may be a listed server under a name not found yet, and asking it
+     * could cost the circuit. updateControlInfoRequests() asks again as soon
+     * as the names are known. */
     return;
   }
 
@@ -539,6 +576,177 @@ void SharedChannelManager::requestControlInfo(SharedChannel *channel)
     qCWarning(qtedmOperatorLog) << "SharedChannelManager: metadata subscription failed for"
                << channel->key.pvName << ":" << ca_message(status);
   }
+}
+
+/* Reads limits, precision, units and states once, as MEDM does when a
+ * channel connects, for a server that refuses property monitors. Later
+ * changes to them are not seen until the channel connects again. */
+void SharedChannelManager::readControlInfo(SharedChannel *channel)
+{
+  if (!channel || !channel->channelId || channel->controlInfoRead) {
+    return;
+  }
+  const chtype controlType =
+      controlInfoType(channel->cachedData.nativeFieldType);
+  if (controlType < 0) {
+    return;
+  }
+
+  const int status = ca_array_get_callback(
+      controlType,
+      1,
+      channel->channelId,
+      &SharedChannelManager::controlInfoReadCallback,
+      callbackUserDataForInstanceId(channel->instanceId));
+
+  if (status == ECA_NORMAL) {
+    channel->controlInfoRead = true;
+    scheduleDeferredFlush();
+  } else if (status != ECA_DISCONN && status != ECA_NORDACCESS) {
+    /* The two left out are followed by a connection or an access rights
+     * event, which asks again. */
+    qCWarning(qtedmOperatorLog) << "SharedChannelManager: metadata read failed for"
+               << channel->key.pvName << ":" << ca_message(status);
+  }
+}
+
+/* Asks for what the connected channels still lack, after more has become
+ * known about which servers refuse property monitors. */
+void SharedChannelManager::updateControlInfoRequests()
+{
+  for (SharedChannel *channel : std::as_const(channels_)) {
+    if (!channel || !channel->connected) {
+      continue;
+    }
+    if (!channel->controlSubscriptionId) {
+      requestControlInfo(channel);
+    } else if (!channel->cachedData.hasControlInfo
+        && refusesPropertyMonitors(channel)) {
+      /* The server refused this monitor and kept the circuit. */
+      readControlInfo(channel);
+    }
+  }
+}
+
+bool SharedChannelManager::refusesPropertyMonitors(
+    const SharedChannel *channel) const
+{
+  return !serversWithoutPropertyMonitors_.isEmpty()
+      && serversWithoutPropertyMonitors_.contains(
+          serverName(channel->channelId));
+}
+
+/* Remembers, until QtEDM exits, a server that refused a property monitor.
+ * Some servers also close the circuit when they refuse one. Asking again on
+ * every reconnect would close it every time, and the displays would never
+ * show a value. */
+void SharedChannelManager::addServerWithoutPropertyMonitors(
+    const QString &server)
+{
+  /* A channel that has just disconnected gives "<disconnected>". */
+  const int colon = server.lastIndexOf(QLatin1Char(':'));
+  if (colon <= 0 || serversWithoutPropertyMonitors_.contains(server)) {
+    return;
+  }
+  MessageLog::post(MessageLog::Priority::kNormal, QStringLiteral(
+      "QtEDM: %1 does not support property monitors. The limits, precision, "
+      "units and states of its channels are read once, when a channel "
+      "connects. If it is listed in %2, QtEDM does not ask it.")
+      .arg(server, QLatin1String(kNoPropertyHostsVariable)));
+  rememberServer(server.left(colon), server.mid(colon), false);
+  updateControlInfoRequests();
+}
+
+/* Takes the servers that the user says do not support property monitors, so
+ * that they are never asked and never close a circuit over it. */
+void SharedChannelManager::addListedServers()
+{
+  const QString list = qEnvironmentVariable(kNoPropertyHostsVariable);
+  if (list.trimmed().isEmpty()) {
+    return;
+  }
+  bool ok = false;
+  const int port = qEnvironmentVariableIntValue("EPICS_CA_SERVER_PORT", &ok);
+  QStringList invalid;
+  const auto servers = parseServerList(list,
+      ok && port > 0 && port <= 65535 ? port : kDefaultCaServerPort,
+      &invalid);
+  for (const QString &entry : std::as_const(invalid)) {
+    MessageLog::post(MessageLog::Priority::kNormal, QStringLiteral(
+        "QtEDM: \"%1\" in %2 is not a host name or address with an optional "
+        "port, and is ignored.")
+        .arg(entry, QLatin1String(kNoPropertyHostsVariable)));
+  }
+  for (const auto &server : servers) {
+    rememberServer(server.first, server.second, true);
+  }
+}
+
+/* Splits a list of "host" and "host:port", separated by commas or spaces,
+ * into hosts and ":port". */
+QVector<QPair<QString, QString>> SharedChannelManager::parseServerList(
+    const QString &list, int defaultPort, QStringList *invalid)
+{
+  static const QRegularExpression separators(QStringLiteral("[,\\s]+"));
+  QVector<QPair<QString, QString>> servers;
+  const QStringList entries = list.split(separators, Qt::SkipEmptyParts);
+  for (const QString &entry : entries) {
+    const int colon = entry.indexOf(QLatin1Char(':'));
+    bool ok = true;
+    const int port = colon < 0
+        ? defaultPort : entry.mid(colon + 1).toUShort(&ok);
+    if (!ok || port == 0 || colon == 0) {
+      invalid->append(entry);
+      continue;
+    }
+    servers.append({entry.left(colon),
+        QStringLiteral(":%1").arg(port)});
+  }
+  return servers;
+}
+
+/* Remembers a server under this name or address and all its others.
+ *
+ * The CA library calls a server by its address until it has looked up the
+ * name, and by its name from then on, and starts again with the address on
+ * the next circuit. The name it finds may also be longer than the one the
+ * user listed. So each new name or address is looked up in turn, in the
+ * background, until there are no more. */
+void SharedChannelManager::rememberServer(const QString &host,
+    const QString &port, bool listed)
+{
+  const QString server = host + port;
+  if (host.isEmpty() || serversWithoutPropertyMonitors_.contains(server)) {
+    return;
+  }
+  serversWithoutPropertyMonitors_.insert(server);
+  if (listed) {
+    ++listedServerLookups_;
+  }
+  QHostInfo::lookupHost(host, this,
+      [this, host, port, listed](const QHostInfo &info) {
+        if (!acceptingCallbacks_.load(std::memory_order_acquire)) {
+          return;
+        }
+        if (info.error() == QHostInfo::NoError) {
+          rememberServer(info.hostName(), port, listed);
+          for (const QHostAddress &address : info.addresses()) {
+            /* Channel Access uses IPv4 only. */
+            if (address.protocol() == QAbstractSocket::IPv4Protocol) {
+              rememberServer(address.toString(), port, listed);
+            }
+          }
+        } else if (listed) {
+          MessageLog::post(MessageLog::Priority::kNormal, QStringLiteral(
+              "QtEDM: cannot find the host %1 in %2: %3")
+              .arg(host, QLatin1String(kNoPropertyHostsVariable),
+                  info.errorString()));
+        }
+        if (listed) {
+          --listedServerLookups_;
+        }
+        updateControlInfoRequests();
+      });
 }
 
 void SharedChannelManager::connectionCallback(connection_handler_args args)
@@ -595,6 +803,17 @@ void SharedChannelManager::valueCallback(event_handler_args args)
 
 void SharedChannelManager::controlInfoCallback(event_handler_args args)
 {
+  queueControlInfo(args, true);
+}
+
+void SharedChannelManager::controlInfoReadCallback(event_handler_args args)
+{
+  queueControlInfo(args, false);
+}
+
+void SharedChannelManager::queueControlInfo(const event_handler_args &args,
+    bool fromMonitor)
+{
   SharedChannelManager *manager = SharedChannelManager::instanceIfExists();
   if (!manager
       || !manager->acceptingCallbacks_.load(std::memory_order_acquire)) {
@@ -610,6 +829,7 @@ void SharedChannelManager::controlInfoCallback(event_handler_args args)
   event.channelInstanceId = channelInstanceId;
   event.status = args.status;
   event.type = args.type;
+  event.firstFlag = fromMonitor;
   manager->queueCallbackEvent(std::move(event), args.dbr,
       callbackPayloadSize(args));
 }
@@ -658,6 +878,22 @@ void SharedChannelManager::writeRejectedCallback(chid channelId)
   }
   QMetaObject::invokeMethod(manager, [manager, channelInstanceId]() {
         manager->handleWriteRejected(channelInstanceId);
+      }, Qt::QueuedConnection);
+}
+
+/* A server refused a monitor with an error the CA library could not match
+ * to the subscription, so all that is known is the server. */
+void SharedChannelManager::monitorRefusedCallback(const QString &server)
+{
+  SharedChannelManager *manager = SharedChannelManager::instanceIfExists();
+  if (!manager
+      || !manager->acceptingCallbacks_.load(std::memory_order_acquire)) {
+    return;
+  }
+  QMetaObject::invokeMethod(manager, [manager, server]() {
+        if (manager->acceptingCallbacks_.load(std::memory_order_acquire)) {
+          manager->addServerWithoutPropertyMonitors(server);
+        }
       }, Qt::QueuedConnection);
 }
 
@@ -922,7 +1158,7 @@ void SharedChannelManager::drainCallbackEvents()
       break;
     case CallbackKind::kControlInfo:
       onControlInfoReceived(event.channelInstanceId, std::move(event.data),
-          event.status, event.type);
+          event.status, event.type, event.firstFlag);
       break;
     case CallbackKind::kAccessRights:
       onAccessRightsChanged(event.channelInstanceId,
@@ -1104,13 +1340,21 @@ void SharedChannelManager::processDeferredDeliveries()
 }
 
 void SharedChannelManager::onControlInfoReceived(quint64 channelInstanceId,
-    QByteArray eventData, int status, long type)
+    QByteArray eventData, int status, long type, bool fromMonitor)
 {
   if (!acceptingCallbacks_.load(std::memory_order_acquire)) {
     return;
   }
   SharedChannel *channel = findChannelByInstanceId(channelInstanceId);
   if (!channel) {
+    return;
+  }
+
+  if (fromMonitor && CaExceptionHandler::isMonitorRefusal(status)) {
+    if (channel->connected) {
+      readControlInfo(channel);
+      addServerWithoutPropertyMonitors(serverName(channel->channelId));
+    }
     return;
   }
 
@@ -1235,6 +1479,7 @@ void SharedChannelManager::handleConnection(SharedChannel *channel, bool connect
       deferredClearSubscriptions_.append(channel->controlSubscriptionId);
       channel->controlSubscriptionId = nullptr;
     }
+    channel->controlInfoRead = false;
   }
 
   scheduleConnectionCompletionReport();
@@ -1673,6 +1918,7 @@ void SharedChannelManager::handleAccessRights(SharedChannel *channel,
       ca_clear_subscription(channel->controlSubscriptionId);
       channel->controlSubscriptionId = nullptr;
     }
+    channel->controlInfoRead = false;
     channel->subscribed = false;
     subscribeToChannel(channel);
     requestControlInfo(channel);

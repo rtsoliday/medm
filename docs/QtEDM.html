@@ -1258,6 +1258,10 @@ complete extension list.</p>
     <td>Enable/disable automatic CA address discovery</td>
   </tr>
   <tr>
+    <td><code>QTEDM_NO_PROPERTY_HOSTS</code></td>
+    <td>Channel Access servers that do not support property monitors, which report changes to limits, precision, units, and enum states. Give host names or addresses, each with an optional <code>:port</code>, separated by commas or spaces, such as <code>md3.example.org,192.0.2.7:5066</code>. Without a port, the port is <code>EPICS_CA_SERVER_PORT</code>, or 5064 if that is not set. QtEDM reads limits, precision, units, and enum states once when a channel of a listed server connects, and shows a later change to them only after the channel reconnects. QtEDM also finds such servers by itself when they refuse the first property monitor. List a server that closes the connection when it refuses, such as the device server of the Arinax MD3 diffractometer, because its objects are otherwise white for about ten seconds the first time a QtEDM connects to it.</td>
+  </tr>
+  <tr>
     <td><code>QTEDM_AUDIT_DIR</code></td>
     <td>Optional audit-log directory override. The default remains <code>~/.medm</code>.</td>
   </tr>

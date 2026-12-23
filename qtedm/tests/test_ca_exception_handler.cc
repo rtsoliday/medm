@@ -36,6 +36,8 @@ private slots:
   void describeGivesRequestedTypeWhenThereIsOne();
   void handlerReturnsFromAnErrorLevelException();
   void handlerStopsReportingAFloodButKeepsCounting();
+  void serverIsReadFromTheContextOfAnUnmatchedError();
+  void handlerPassesOnTheServerOfARefusedMonitor();
 };
 
 void TestCaExceptionHandler::limiterReportsUpToTheLimitThenAnnouncesOnce()
@@ -174,6 +176,41 @@ void TestCaExceptionHandler::handlerStopsReportingAFloodButKeepsCounting()
       "More exceptions were reported than the limit allows");
   QCOMPARE(notices, 1);
   QCOMPARE(messages.size(), reports + notices);
+}
+
+void TestCaExceptionHandler::serverIsReadFromTheContextOfAnUnmatchedError()
+{
+  using CaExceptionHandler::serverFromContext;
+  QCOMPARE(serverFromContext("host=ioc.example:5064 ctx=event add req"),
+      QStringLiteral("ioc.example:5064"));
+  QCOMPARE(serverFromContext("host=192.0.2.7:5064 ctx="),
+      QStringLiteral("192.0.2.7:5064"));
+  QVERIFY(serverFromContext("ioc.example:5064").isEmpty());
+  QVERIFY(serverFromContext("host=ioc.example:5064").isEmpty());
+  QVERIFY(serverFromContext("").isEmpty());
+  QVERIFY(serverFromContext(nullptr).isEmpty());
+}
+
+void TestCaExceptionHandler::handlerPassesOnTheServerOfARefusedMonitor()
+{
+  static QStringList servers;
+  servers.clear();
+  CaExceptionHandler::setMonitorRefusedHook([](const QString &server) {
+    servers.append(server);
+  });
+  CaExceptionHandler::handle(
+      makeArgs(ECA_BADMONID, "host=a.example:5064 ctx=mask=8"));
+  CaExceptionHandler::handle(
+      makeArgs(ECA_BADMASK, "host=b.example:5064 ctx=mask=8"));
+  /* Another error, and one that names no server, are not refusals. */
+  CaExceptionHandler::handle(
+      makeArgs(ECA_GETFAIL, "host=c.example:5064 ctx=read"));
+  CaExceptionHandler::handle(makeArgs(ECA_BADMONID, "d.example:5064"));
+  CaExceptionHandler::setMonitorRefusedHook(nullptr);
+  CaExceptionHandler::handle(
+      makeArgs(ECA_BADMONID, "host=e.example:5064 ctx=mask=8"));
+  QCOMPARE(servers, QStringList({QStringLiteral("a.example:5064"),
+      QStringLiteral("b.example:5064")}));
 }
 
 QTEST_APPLESS_MAIN(TestCaExceptionHandler)

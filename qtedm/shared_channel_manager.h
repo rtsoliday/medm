@@ -10,9 +10,12 @@
 #include <QHash>
 #include <QList>
 #include <QObject>
+#include <QPair>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QSet>
+#include <QVector>
 
 #include "channel_subscription.h"
 
@@ -106,6 +109,7 @@ public:
 private:
   friend class SubscriptionHandle;
   friend class TestMemoryGrowth;
+  friend class TestPropertyMonitors;
 
   SharedChannelManager();
   ~SharedChannelManager() override;
@@ -135,6 +139,9 @@ private:
     chid channelId = nullptr;
     evid subscriptionId = nullptr;
     evid controlSubscriptionId = nullptr;
+    /* Limits, precision, units and states were read once on this
+     * connection, because the server refuses property monitors. */
+    bool controlInfoRead = false;
     bool connected = false;
     bool subscribed = false;
     bool accessKnown = false;
@@ -158,8 +165,12 @@ private:
   static void connectionCallback(struct connection_handler_args args);
   static void valueCallback(struct event_handler_args args);
   static void controlInfoCallback(struct event_handler_args args);
+  static void controlInfoReadCallback(struct event_handler_args args);
+  static void queueControlInfo(const event_handler_args &args,
+      bool fromMonitor);
   static void accessRightsCallback(struct access_rights_handler_args args);
   static void writeRejectedCallback(chid channelId);
+  static void monitorRefusedCallback(const QString &server);
 
   /* Internal handlers */
   void handleWriteRejected(quint64 channelInstanceId);
@@ -183,6 +194,14 @@ private:
   void deliverNextValueAfterPut(const QString &pvName);
   void subscribeToChannel(SharedChannel *channel);
   void requestControlInfo(SharedChannel *channel);
+  void readControlInfo(SharedChannel *channel);
+  void updateControlInfoRequests();
+  void addServerWithoutPropertyMonitors(const QString &server);
+  void addListedServers();
+  static QVector<QPair<QString, QString>> parseServerList(
+      const QString &list, int defaultPort, QStringList *invalid);
+  void rememberServer(const QString &host, const QString &port, bool listed);
+  bool refusesPropertyMonitors(const SharedChannel *channel) const;
   void shutdown();
 
   enum class CallbackKind { kConnection, kValue, kControlInfo, kAccessRights };
@@ -232,7 +251,7 @@ private:
       ChannelDeliveryMode deliveryMode, qint64 dueMs);
   void processDeferredDeliveries();
   void onControlInfoReceived(quint64 channelInstanceId, QByteArray eventData,
-                             int status, long type);
+                             int status, long type, bool fromMonitor);
   void onAccessRightsChanged(quint64 channelInstanceId, bool canRead,
       bool canWrite);
 
@@ -263,6 +282,12 @@ private:
   quint64 reportedDroppedCallbackEvents_ = 0;
   qint64 lastCallbackWarningMs_ = -5000;
   QHash<SharedChannelKey, SharedChannel *> channels_;
+  /* Servers that refused a property monitor or are listed in
+   * QTEDM_NO_PROPERTY_HOSTS, as "host:port", under each name and address
+   * they are known by. */
+  QSet<QString> serversWithoutPropertyMonitors_;
+  /* Name lookups of listed servers that have not finished. */
+  int listedServerLookups_ = 0;
 
   bool putSucceeded(int status);
   bool putFailed(const QString &reason);

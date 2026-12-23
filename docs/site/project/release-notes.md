@@ -1,5 +1,11 @@
 # Release notes
 
+## Changes since QtEDM 1.2.0
+
+### Fixes
+
+- Displays work with Channel Access servers that refuse property monitors, the kind of monitor that reports changes to limits, precision, units, and enum states. Servers written before Channel Access had property monitors refuse them, such as old gateways and old Java servers, and so does the device server of the Arinax MD3 diffractometer. QtEDM showed their values with precision 0 and limits of 0 to 1. The MD3 server also closes the connection when it refuses, so each reconnect was closed again and displays stayed white. QtEDM now reads limits, precision, units, and enum states once when a channel of such a server connects, as MEDM does for every channel, and reports the server in the Message Window. A later change to them is not shown until the channel reconnects. The first time a QtEDM meets a server that closes the connection, its objects are white for about ten seconds, until Channel Access reconnects. To avoid that, list the server in the new `QTEDM_NO_PROPERTY_HOSTS` environment variable, as in `QTEDM_NO_PROPERTY_HOSTS=md3.example.org`; QtEDM then never asks it for a property monitor. Other servers are asked exactly as before.
+
 ## QtEDM 1.2.0
 
 Changes since QtEDM 1.1.0.

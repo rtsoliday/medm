@@ -77,4 +77,25 @@ quint64 exceptionCount();
 using WriteRejectedHook = void (*)(chid channel);
 void setWriteRejectedHook(WriteRejectedHook hook);
 
+/* Whether status is how a server says that it does not accept a monitor's
+ * event mask. The value and alarm mask is accepted by every server, so this
+ * means the property mask, DBE_PROPERTY. Servers written before that mask
+ * existed answer ECA_BADMASK. The Java server of the Arinax MD3
+ * diffractometer answers ECA_BADMONID. An IOC sends ECA_BADMONID only when
+ * asked to cancel a monitor it does not have, which should not happen. If it
+ * did, later channels of that IOC would only miss changes to their limits. */
+bool isMonitorRefusal(long status);
+
+/* The server named in the context the CA library gives an error that it
+ * cannot match to a request, "host=<name or address>:<port> ctx=<text>", or
+ * an empty string for any other context. */
+QString serverFromContext(const char *context);
+
+/* Called, on CA's thread, with the server of every refused monitor that the
+ * CA library could not match to its subscription. The ones it can match are
+ * reported to the subscription's own callback. Pass nullptr to remove the
+ * hook. */
+using MonitorRefusedHook = void (*)(const QString &server);
+void setMonitorRefusedHook(MonitorRefusedHook hook);
+
 }  // namespace CaExceptionHandler

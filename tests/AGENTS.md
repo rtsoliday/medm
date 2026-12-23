@@ -106,7 +106,7 @@ In script form, use a helper (`set_local_ca_env`) and call it before starting
 the IOC and before `cavput` initialization loops. The shared suite setup in
 `tests/lib/qtedm_test_env.sh` applies the same settings and also clears
 `EPICS_DISPLAY_PATH`, `QTEDM_ARCHIVER_URL`, `QTEDM_ARCHIVER_PROVIDER`,
-`QTEDM_PLUGIN_PATH`, and `MEDM_EXEC_LIST`.
+`QTEDM_PLUGIN_PATH`, `QTEDM_NO_PROPERTY_HOSTS`, and `MEDM_EXEC_LIST`.
 
 ### Normal test PV initialization
 

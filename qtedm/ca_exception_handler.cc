@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <mutex>
 
 #include <db_access.h>
@@ -12,6 +13,8 @@ namespace {
 
 std::atomic<quint64> gExceptionCount{0};
 std::atomic<CaExceptionHandler::WriteRejectedHook> gWriteRejectedHook{nullptr};
+std::atomic<CaExceptionHandler::MonitorRefusedHook>
+    gMonitorRefusedHook{nullptr};
 std::mutex gLimiterMutex;
 
 CaExceptionRateLimiter &limiter()
@@ -141,6 +144,31 @@ void setWriteRejectedHook(WriteRejectedHook hook)
   gWriteRejectedHook.store(hook, std::memory_order_release);
 }
 
+bool isMonitorRefusal(long status)
+{
+  return status == ECA_BADMASK || status == ECA_BADMONID;
+}
+
+QString serverFromContext(const char *context)
+{
+  constexpr char kPrefix[] = "host=";
+  constexpr size_t kPrefixLength = sizeof(kPrefix) - 1;
+  if (!context || std::strncmp(context, kPrefix, kPrefixLength) != 0) {
+    return QString();
+  }
+  const char *begin = context + kPrefixLength;
+  const char *end = std::strstr(begin, " ctx=");
+  if (!end) {
+    return QString();
+  }
+  return QString::fromLatin1(begin, static_cast<int>(end - begin));
+}
+
+void setMonitorRefusedHook(MonitorRefusedHook hook)
+{
+  gMonitorRefusedHook.store(hook, std::memory_order_release);
+}
+
 void handle(struct exception_handler_args args)
 {
   gExceptionCount.fetch_add(1, std::memory_order_relaxed);
@@ -151,6 +179,14 @@ void handle(struct exception_handler_args args)
     if (const WriteRejectedHook hook
             = gWriteRejectedHook.load(std::memory_order_acquire)) {
       hook(args.chid);
+    }
+  }
+  if (isMonitorRefusal(args.stat)) {
+    const QString server = serverFromContext(args.ctx);
+    const MonitorRefusedHook hook
+        = gMonitorRefusedHook.load(std::memory_order_acquire);
+    if (hook && !server.isEmpty()) {
+      hook(server);
     }
   }
 

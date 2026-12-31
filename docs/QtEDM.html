@@ -1483,8 +1483,9 @@ are rejected before restoration.</p>
 
 <p>Restore opens valid displays in EXECUTE mode, reports missing or renamed
 files and invalid records, and moves off-screen or oversized windows onto an
-available screen. A changed or missing active tab falls back to the display's
-configured default.</p>
+available screen. A window returns to the screen at its saved position; the
+saved screen name is used only when no screen is there any more. A changed or
+missing active tab falls back to the display's configured default.</p>
 
 <p>The <code>expression_channel</code> block stores a local calc node that
 publishes a soft PV for other widgets to consume. A typical block looks like

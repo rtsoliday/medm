@@ -45,6 +45,7 @@ private slots:
   void parsesCommonOptions();
   void parsesObserveOnly();
   void parsesSession();
+  void restoresSessionArgumentsTakenByQt();
   void usesEnvironmentOverrides();
   void resolvesDisplayFilesFromSearchPath();
   void parsesPlatformSpecificDisplaySearchPaths();
@@ -112,6 +113,42 @@ void TestCommandLine::parsesSession()
       QStringLiteral("--read-only"),
   });
   QCOMPARE(optionAsName.invalidOption, QStringLiteral("--session"));
+}
+
+void TestCommandLine::restoresSessionArgumentsTakenByQt()
+{
+  /* QApplication removes --session and the argument after it. */
+  const char *argv[] = {"qtedm", "-x", "--session", "Tomography_1",
+      "a.adl", "-dg"};
+  const QStringList sessionArgs = sessionArguments(6, argv);
+  QCOMPARE(sessionArgs, QStringList({QStringLiteral("--session"),
+      QStringLiteral("Tomography_1")}));
+  const QStringList left{QStringLiteral("qtedm"), QStringLiteral("-x"),
+      QStringLiteral("a.adl"), QStringLiteral("-dg")};
+  const CommandLineOptions options =
+      parseCommandLine(restoreSessionArguments(left, sessionArgs));
+  QCOMPARE(options.sessionName, QStringLiteral("Tomography_1"));
+  QVERIFY(options.startInExecuteMode);
+  QCOMPARE(options.displayFiles, QStringList{QStringLiteral("a.adl")});
+  /* They do not become the value of the option that lacks one. */
+  QCOMPARE(options.invalidOption, QStringLiteral("-dg"));
+
+  /* An option taken as the name is reported, not lost. */
+  const char *optionAsName[] = {"qtedm", "--session", "--read-only"};
+  QCOMPARE(parseCommandLine(restoreSessionArguments(
+      QStringList{QStringLiteral("qtedm")},
+      sessionArguments(3, optionAsName))).invalidOption,
+      QStringLiteral("--session"));
+
+  /* Qt keeps a --session without a name, which must not be repeated. */
+  const char *missing[] = {"qtedm", "--session"};
+  const QStringList kept{QStringLiteral("qtedm"),
+      QStringLiteral("--session")};
+  QCOMPARE(restoreSessionArguments(kept, sessionArguments(2, missing)), kept);
+
+  /* A session manager's own option stays with Qt. */
+  const char *managed[] = {"qtedm", "-session", "117f_1", "a.adl"};
+  QVERIFY(sessionArguments(4, managed).isEmpty());
 }
 
 void TestCommandLine::usesEnvironmentOverrides()

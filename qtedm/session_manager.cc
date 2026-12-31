@@ -352,23 +352,27 @@ QRect SessionManager::clampGeometryToScreens(const QRect &requested,
     return safeRequested;
   }
 
+  /* The saved position tells which screen a window was on. The screen's name
+   * may not: on Windows, Qt numbers monitors of the same model in the order
+   * the system lists them, so the numbers can change, and it can give the
+   * primary monitor and another one the same number. The name only decides
+   * when no screen is at the saved position, or several show equally much of
+   * the window. */
   QRect targetScreen;
+  qint64 bestArea = -1;
+  bool bestHasName = false;
   for (const auto &screen : screens) {
-    if (!preferredScreenName.isEmpty()
-        && screen.first == preferredScreenName && screen.second.isValid()) {
-      targetScreen = screen.second;
-      break;
+    if (!screen.second.isValid()) {
+      continue;
     }
-  }
-  if (!targetScreen.isValid()) {
-    int bestArea = -1;
-    for (const auto &screen : screens) {
-      const QRect intersection = screen.second.intersected(safeRequested);
-      const int area = intersection.width() * intersection.height();
-      if (area > bestArea && screen.second.isValid()) {
-        bestArea = area;
-        targetScreen = screen.second;
-      }
+    const QRect visible = screen.second.intersected(safeRequested);
+    const qint64 area = qint64(visible.width()) * visible.height();
+    const bool hasName = !preferredScreenName.isEmpty()
+        && screen.first == preferredScreenName;
+    if (area > bestArea || (area == bestArea && hasName && !bestHasName)) {
+      targetScreen = screen.second;
+      bestArea = area;
+      bestHasName = hasName;
     }
   }
   if (!targetScreen.isValid()) {

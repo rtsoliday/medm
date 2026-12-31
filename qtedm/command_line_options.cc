@@ -14,7 +14,7 @@
 /* Report the EPICS Base this binary was built against, as the About dialog
  * does, rather than a hard-coded release. */
 const char kQtEdmVersionString[] =
-    "QtEDM Version 1.2.0  (" EPICS_VERSION_STRING ")";
+    "QtEDM Version 1.2.1  (" EPICS_VERSION_STRING ")";
 
 QString programName(const QStringList &args)
 {
@@ -22,6 +22,32 @@ QString programName(const QStringList &args)
     return QStringLiteral("qtedm");
   }
   return QFileInfo(args.first()).fileName();
+}
+
+QStringList sessionArguments(int argc, const char *const *argv)
+{
+  QStringList sessionArgs;
+  for (int i = 1; i < argc; ++i) {
+    if (qstrcmp(argv[i], "--session") == 0) {
+      sessionArgs.append(QStringLiteral("--session"));
+      if ((i + 1) < argc) {
+        sessionArgs.append(QString::fromLocal8Bit(argv[++i]));
+      }
+    }
+  }
+  return sessionArgs;
+}
+
+QStringList restoreSessionArguments(const QStringList &args,
+    const QStringList &sessionArgs)
+{
+  /* Qt keeps a --session that has no argument after it. */
+  if (sessionArgs.isEmpty() || args.contains(QStringLiteral("--session"))) {
+    return args;
+  }
+  /* Right after the program name, where they cannot become the value of an
+   * option that lacks one. */
+  return args.mid(0, 1) + sessionArgs + args.mid(1);
 }
 
 CommandLineOptions parseCommandLine(const QStringList &args)

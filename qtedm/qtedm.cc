@@ -780,6 +780,8 @@ int main(int argc, char *argv[])
   QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
 #endif
 
+  /* QApplication removes --session from the arguments. */
+  const QStringList sessionArgs = sessionArguments(argc, argv);
   QTEDM_TIMING_MARK("Creating QApplication");
   QApplication app(argc, argv);
   QCoreApplication::setApplicationName(QStringLiteral("QtEDM"));
@@ -788,7 +790,8 @@ int main(int argc, char *argv[])
   Q_INIT_RESOURCE(icons);
   Q_INIT_RESOURCE(demo);
 
-  const QStringList args = QCoreApplication::arguments();
+  const QStringList args = restoreSessionArguments(
+      QCoreApplication::arguments(), sessionArgs);
   CommandLineOptions options = parseCommandLine(args);
   QTEDM_TIMING_MARK("Command line parsed");
   options.resolvedDisplayFiles = resolveDisplayArguments(options.displayFiles);

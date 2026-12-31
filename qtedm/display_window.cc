@@ -28962,6 +28962,7 @@ QJsonObject DisplayWindow::testStateObject() const
   QJsonObject object;
   object[QStringLiteral("file_path")] = filePath_;
   object[QStringLiteral("window_title")] = windowTitle();
+  object[QStringLiteral("window_geometry")] = rectToJson(geometry());
   if (auto state = state_.lock()) {
     object[QStringLiteral("observe_only")] = state->observeOnly;
   }

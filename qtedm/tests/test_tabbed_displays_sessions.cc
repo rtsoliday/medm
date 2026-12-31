@@ -38,6 +38,7 @@ private slots:
   void sessionBoundsFileAndWindowCount();
   void sessionInvalidWindowDataReportsWarnings();
   void sessionGeometryIsClamped();
+  void sessionGeometryIgnoresAmbiguousScreenNames();
 };
 
 void TestTabbedDisplaysSessions::registryContainsTabbedDisplay()
@@ -434,6 +435,48 @@ void TestTabbedDisplaysSessions::sessionGeometryIsClamped()
   QCOMPARE(SessionManager::clampGeometryToScreens(
       QRect(0, 0, -1, -1), QStringLiteral("left"), screens),
       QRect(0, 0, 640, 480));
+}
+
+void TestTabbedDisplaysSessions::sessionGeometryIgnoresAmbiguousScreenNames()
+{
+  /* Four monitors of one model, as Qt names them on Windows when the primary
+   * one, lower left, is not the first that Windows lists: the upper left one
+   * gets the same number. */
+  const QString primaryName = QStringLiteral("DELL U2412M (2)");
+  const QList<QPair<QString, QRect>> screens{
+      qMakePair(primaryName, QRect(0, 0, 1920, 1152)),
+      qMakePair(QStringLiteral("DELL U2412M (1)"),
+          QRect(1920, -1200, 1920, 1152)),
+      qMakePair(primaryName, QRect(0, -1200, 1920, 1152)),
+      qMakePair(QStringLiteral("DELL U2412M (3)"), QRect(1920, 0, 1920, 1152)),
+  };
+
+  const QRect upperLeft(300, -900, 800, 600);
+  QCOMPARE(SessionManager::clampGeometryToScreens(
+      upperLeft, primaryName, screens), upperLeft);
+  const QRect lowerLeft(300, 200, 800, 600);
+  QCOMPARE(SessionManager::clampGeometryToScreens(
+      lowerLeft, primaryName, screens), lowerLeft);
+
+  /* The numbers can also differ from those when the session was saved. */
+  QCOMPARE(SessionManager::clampGeometryToScreens(
+      upperLeft, QStringLiteral("DELL U2412M (3)"), screens), upperLeft);
+  QCOMPARE(SessionManager::clampGeometryToScreens(
+      upperLeft, QString(), screens), upperLeft);
+
+  /* A window that reaches onto a second screen stays on the one that shows
+   * most of it. */
+  QCOMPARE(SessionManager::clampGeometryToScreens(
+      QRect(1000, -900, 1000, 600), QStringLiteral("DELL U2412M (1)"),
+      screens), QRect(920, -900, 1000, 600));
+
+  /* With no screen at the saved position, the name decides. */
+  QCOMPARE(SessionManager::clampGeometryToScreens(
+      QRect(5000, 100, 800, 600), QStringLiteral("DELL U2412M (3)"),
+      screens), QRect(3040, 100, 800, 600));
+  QCOMPARE(SessionManager::clampGeometryToScreens(
+      QRect(5000, 100, 800, 600), QStringLiteral("gone"), screens),
+      QRect(1120, 100, 800, 600));
 }
 
 QTEST_MAIN(TestTabbedDisplaysSessions)

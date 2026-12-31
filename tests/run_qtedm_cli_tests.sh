@@ -72,3 +72,15 @@ if [[ "${geometry_status}" -ne 0 ]]; then
   echo "Expected qtedm -dg +10+20 exit status 0, got ${geometry_status}" >&2
   exit 1
 fi
+
+# QApplication removes --session from the arguments, so only the program itself
+# shows that the name reaches the restore. No session has this name.
+session_log="${QTEDM_TEST_TMP_DIR}/session.log"
+"${QTEDM_BIN}" -local --session qtedm-cli-test_missing \
+  -testExitAfterMs 100 >/dev/null 2>"${session_log}" || true
+if ! grep -q "session restore failed: .*qtedm-cli-test_missing" \
+    "${session_log}"; then
+  echo "qtedm --session did not try to restore the named session:" >&2
+  cat "${session_log}" >&2
+  exit 1
+fi

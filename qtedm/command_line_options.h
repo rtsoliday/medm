@@ -71,6 +71,14 @@ struct CommandLineOptions {
 using MacroMap = QHash<QString, QString>;
 
 QString programName(const QStringList &args);
+/* Every --session in argv with the argument after it. QApplication removes
+ * them, taking --session for its own -session option for X11 session
+ * management, so main() collects them before it creates the QApplication and
+ * puts them back with restoreSessionArguments(). A -session with one dash is
+ * left to Qt: X11 session managers start programs with it. */
+QStringList sessionArguments(int argc, const char *const *argv);
+QStringList restoreSessionArguments(const QStringList &args,
+    const QStringList &sessionArgs);
 CommandLineOptions parseCommandLine(const QStringList &args);
 QStringList parseDisplaySearchPath(const QString &value, QChar separator);
 QStringList displaySearchPaths();
